@@ -1,5 +1,10 @@
 import * as THREE from 'three';
 import './style.css';
+import '@fontsource/fredoka/latin-500.css';
+import '@fontsource/fredoka/latin-600.css';
+import '@fontsource/nunito/latin-400.css';
+import '@fontsource/nunito/latin-600.css';
+import './ui/theme.css';
 import { SNOWMAN_CONFIG, getVariantConfig } from './SnowmanConfig.js';
 import { SnowmanRig } from './SnowmanRig.js';
 import { SnowmanAnimator } from './SnowmanAnimator.js';
@@ -7,11 +12,27 @@ import { ScreenFlow, ScreenState } from './ScreenFlow.js';
 import { TitleSceneRenderer } from './TitleSceneRenderer.js';
 import { AIM_CONFIG, angleDiff, resolveCameraAimPoint, directionFromHand, resolveMuzzleBlock } from './AimSystem.js';
 import { CHRISTMAS_ARENA } from './ChristmasArena.js';
+import { KnockoutFx, resetVisual } from './KnockoutFx.js';
 
 const $ = selector => document.querySelector(selector);
 // Vite replaces import.meta.env for its bundles. The typeof guard also keeps
 // the client safe when served through the older standalone esbuild path.
 const isDevelopmentBuild = typeof import.meta.env === 'object' && import.meta.env.DEV === true;
+const knockoutDebug = isDevelopmentBuild || new URLSearchParams(location.search).get('debugKnockout') === '1';
+function traceKnockout(step, playerId, visible = '-') {
+  if (knockoutDebug) console.info(`[KO] ${step} id=${playerId || '-'} rigVisible=${visible}`);
+}
+const performanceEnabled = isDevelopmentBuild || new URLSearchParams(location.search).get('debug') === '1';
+const performanceTools = $('#performance-tools');
+const performanceToggle = $('#performance-toggle');
+const performanceOverlay = $('#performance-overlay');
+const qualityToast = $('#quality-toast');
+if (performanceEnabled && performanceTools) performanceTools.hidden = false;
+let performanceOverlayVisible = false;
+let animatorTimeThisFrame = 0;
+let frameTimeAverage = 16.7;
+let performanceHudUpdatedAt = 0;
+let qualityToastTimer = 0;
 const renderingError = $('#rendering-error');
 const reportedRenderErrors = new Set();
 function reportClientError(source, error) {
@@ -61,13 +82,21 @@ const aimTargets = [];
 const ignoredAimRoots = new Set();
 const aimGroundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 const cameraAimPoint = new THREE.Vector3();
+const menuCameraFocus = new THREE.Vector3();
 const snowballGeometry = new THREE.SphereGeometry(1, 12, 10);
 const trailGeometry = new THREE.SphereGeometry(0.075, 5, 4);
 const dashLineGeometry = new THREE.BoxGeometry(0.045, 0.025, 1.1);
 const maxTrailParticles = 72;
+const maxActiveSnowPuffs = 12;
+let activeSnowPuffs = 0;
 const seenEffectIds = new Set();
 const footprintPool = [];
 const footprintPosition = new THREE.Vector3();
+const playerFrustum = new THREE.Frustum();
+const playerFrustumMatrix = new THREE.Matrix4();
+const playerVisibilitySphere = new THREE.Sphere(new THREE.Vector3(), 1);
+let renderedFrameCount = 0;
+let lastShadowUpdateAt = 0;
 const keys = new Set();
 const joystick = { x: 0, y: 0, pointerId: null };
 const mobileControls = $('#touch-controls');
@@ -112,6 +141,7 @@ function dispatchGameEvent(name, detail) {
 
 function safeStorageGet(key) { try { return localStorage.getItem(key); } catch { return null; } }
 function safeStorageSet(key, value) { try { localStorage.setItem(key, value); return true; } catch { return false; } }
+let lookSensitivity = Math.max(0.3, Math.min(1.5, Number(safeStorageGet('snowmanLookSensitivity') || 100) / 100));
 
 const controlElements = {
   joystick: () => $('#mobile-joystick'), throw: () => $('#mobile-throw'), aim: () => $('#mobile-aim'),
@@ -278,6 +308,104 @@ function playerForEvent(detail) {
   return players.get(detail.playerId);
 }
 
+function renderProfileCoins(profile) {
+  $('#menu-coin-balance').textContent = String(profile.coinBalance || 0);
+  const ledger = $('#coin-ledger');
+  const rows = (profile.ledger || []).slice(-8).reverse().map(entry => {
+    const row = document.createElement('div');
+    row.className = 'coin-ledger-row';
+    const reason = document.createElement('span');
+    reason.textContent = entry.reason;
+    const amount = document.createElement('b');
+    amount.textContent = `+${entry.amount}`;
+    row.append(reason, amount);
+    return row;
+  });
+  if (!rows.length) {
+    const empty = document.createElement('p');
+    empty.textContent = 'No coins earned yet.';
+    rows.push(empty);
+  }
+  ledger.replaceChildren(...rows);
+}
+
+async function renderBotProgress(profile = currentProfile) {
+  const practice = $('#practice-bot-level');
+  const lobby = $('#lobby-bot-level');
+  if (!practice || !lobby || !profile) return;
+  if (!botDifficultyConfig) {
+    botDifficultyRequest ||= fetch('/api/bots/levels').then(response => {
+      if (!response.ok) throw new Error('Bot level data is unavailable.');
+      return response.json();
+    }).then(config => { botDifficultyConfig = config; return config; });
+    try { await botDifficultyRequest; } catch { $('#practice-bot-info').textContent = 'Bot level data is unavailable.'; return; }
+  }
+  const levels = botDifficultyConfig.levels || [];
+  const unlocked = Math.max(1, Number(profile.botHighestLevelUnlocked) || 1);
+  const fill = (select, isPractice) => {
+    const selected = Number(select.value) || 1;
+    select.replaceChildren(...levels.map(level => {
+      const option = document.createElement('option');
+      option.value = String(level.level);
+      option.textContent = `Lv ${level.level}${isPractice && level.level > unlocked ? ' 🔒' : ''}`;
+      option.disabled = isPractice && level.level > unlocked;
+      return option;
+    }));
+    select.value = String(isPractice ? Math.min(selected, unlocked) : selected);
+  };
+  fill(practice, true);
+  fill(lobby, false);
+  const level = levels.find(row => row.level === Number(practice.value)) || levels[0];
+  if (!level) return;
+  const tactics = [];
+  if (level.cover) tactics.push('cover');
+  if (level.gifts) tactics.push('gift pickups');
+  if (level.flanking) tactics.push('flanking');
+  if (level.dashDodge) tactics.push('dash dodging');
+  if (level.centerControl) tactics.push('center control');
+  if (level.chargedThrows) tactics.push('charged throws');
+  if (level.focusWeakest) tactics.push('focus fire');
+  if (level.retreatHeal) tactics.push('retreat and recover');
+  $('#practice-bot-info').textContent = `LEVEL ${level.level} · ${level.reactionMs} ms reaction · ±${level.aimErrorDegrees}° aim\n${level.botCount} bot${level.botCount === 1 ? '' : 's'} · ${tactics.length ? tactics.join(', ') : 'basic patrol'}\nWin reward: ${level.winCoins} coins · First clear: ${botDifficultyConfig.firstClearBonus} coins${level.level > unlocked ? ' · LOCKED' : ''}`;
+  $('#play-vs-bots').disabled = level.level > unlocked;
+}
+
+function updateCoinCounter(balance, pending = 0) {
+  const value = Math.max(0, Number(balance) || 0);
+  $('#hud-coin-balance').textContent = String(value);
+  $('#hud-coin-pending').textContent = Number(pending) > 0 ? `+${Number(pending)} pending` : '';
+  $('#menu-coin-balance').textContent = String(value);
+}
+
+function showKillCoinReward(detail) {
+  const amount = Math.max(0, Number(detail.amount) || 0);
+  if (!amount) return;
+  const position = detail.victimPosition || { x: 0, z: 0 };
+  const point = new THREE.Vector3(position.x, 2.8, position.z).project(camera);
+  if (Math.abs(point.x) > 1.2 || Math.abs(point.y) > 1.2) return;
+  const x = (point.x * 0.5 + 0.5) * innerWidth;
+  const y = (-point.y * 0.5 + 0.5) * innerHeight;
+  const label = document.createElement('div');
+  label.className = 'damage-number kill-reward';
+  label.textContent = `+${amount} ☃`;
+  label.style.left = `${x}px`;
+  label.style.top = `${y}px`;
+  document.body.append(label);
+  setTimeout(() => label.remove(), 800);
+  const chip = $('#hud-coin-chip').getBoundingClientRect();
+  const fly = document.createElement('div');
+  fly.className = 'coin-fly';
+  fly.textContent = '☃';
+  fly.style.left = `${x}px`;
+  fly.style.top = `${y}px`;
+  document.body.append(fly);
+  requestAnimationFrame(() => {
+    fly.style.transform = `translate(${chip.left + chip.width / 2 - x}px, ${chip.top + chip.height / 2 - y}px) scale(.35)`;
+    fly.style.opacity = '0';
+  });
+  setTimeout(() => fly.remove(), 650);
+}
+
 onGameEvent('onThrowStart', detail => {
   const player = playerForEvent(detail);
   if (player) {
@@ -326,16 +454,54 @@ onGameEvent('onStanceChange', detail => {
 onGameEvent('onRespawn', detail => {
   const player = playerForEvent(detail);
   if (player) {
-    player.respawnStartedAt = performance.now();
+    traceKnockout('respawn received', detail.playerId, player.group.visible);
+    resetVisual(player, true);
+    traceKnockout('reset done', detail.playerId, player.group.visible);
     spawnSnowPuff({ x: detail.x, z: detail.z }, player.yaw || 0, '#c4f3ff', 1.4);
   }
 });
+onGameEvent('onKillReward', detail => showKillCoinReward(detail));
+onGameEvent('onKnockout', detail => {
+  traceKnockout('handler start', detail.victimId, players.get(detail.victimId)?.group.visible);
+  const victim = players.get(detail.victimId);
+  if (victim) {
+    victim.knockedOut = true;
+    victim.visualLifecycle = 'DYING';
+    let started = false;
+    const activeDebrisBefore = knockoutFx.activeCount;
+    try {
+      started = knockoutFx.play(victim, { critical: Boolean(detail.critical),
+        hitDir: detail.hitDir, low: graphicsPreset === 'low', groundY: victim.group.position.y }) > 0;
+    } catch (error) {
+      console.error(error?.stack || error);
+      knockoutFx.releaseSince(activeDebrisBefore);
+      reportClientError('knockout effect', error);
+    } finally {
+      if (started) {
+        victim.group.visible = false;
+        victim.visualLifecycle = 'DEAD';
+      } else {
+        resetVisual(victim);
+        victim.knockedOut = true;
+        victim.visualLifecycle = 'DYING';
+      }
+      traceKnockout('handler end', detail.victimId, victim.group.visible);
+    }
+  }
+  if (detail.killerId === myId && Number(detail.rewardAmount) > 0) {
+    dispatchGameEvent('onKillReward', { amount: Number(detail.rewardAmount),
+      victimPosition: { x: detail.x, z: detail.z } });
+  }
+});
+
 
 let myId = null;
 let socket = null;
 let socketRejected = false;
 let accountMode = 'login';
 let currentProfile = null;
+let botDifficultyConfig = null;
+let botDifficultyRequest = null;
 let currentRoom = null;
 let currentArena = null;
 let arenaGroup = null;
@@ -374,7 +540,8 @@ let aimWorldPoint = new THREE.Vector3(0, 1.6, 28);
 const aimHandPosition = new THREE.Vector3();
 let paused = false;
 let muted = localStorage.getItem('snowmanMuted') === 'true';
-let graphicsPreset = localStorage.getItem('snowmanGraphics') || 'medium';
+let graphicsPreset = ['low', 'medium', 'high'].includes(localStorage.getItem('snowmanGraphics'))
+  ? localStorage.getItem('snowmanGraphics') : 'medium';
 
 function prefersMobileRendering() {
   return matchMedia('(pointer: coarse)').matches || innerWidth <= 760;
@@ -385,7 +552,7 @@ function applyCameraDrag(deltaX, deltaY) {
   // Bound single-event jumps; ordinary high-rate mouse movement stays intact.
   deltaX = THREE.MathUtils.clamp(deltaX, -160, 160);
   deltaY = THREE.MathUtils.clamp(deltaY, -160, 160);
-  const aimSensitivity = aimMode ? 0.7 : 1;
+  const aimSensitivity = (aimMode ? 0.7 : 1) * lookSensitivity;
   const horizontalAngle = deltaX * 0.004 * aimSensitivity * CONTROL_CONFIG.lookXSign * (invertX ? -1 : 1);
   const verticalAngle = deltaY * 0.004 * aimSensitivity * CONTROL_CONFIG.lookYSign * (invertY ? -1 : 1);
   cameraOrbit.premultiply(new THREE.Quaternion().setFromAxisAngle(worldUp, horizontalAngle));
@@ -488,6 +655,7 @@ function placeOrbitCamera(target, deltaTime, shoulderOffset = 0, lookDistance = 
 }
 
 const scene = new THREE.Scene();
+const knockoutFx = new KnockoutFx(scene);
 for (let index = 0; index < 24; index++) {
   const mesh = new THREE.Mesh(new THREE.CircleGeometry(0.12, 6),
     new THREE.MeshBasicMaterial({ color: '#b8ccd3', transparent: true, opacity: 0, depthWrite: false }));
@@ -1003,6 +1171,40 @@ const snow = new THREE.MeshStandardMaterial({ color: '#fffdf5', roughness: 0.9 }
 const dark = new THREE.MeshStandardMaterial({ color: '#152b3b' });
 const carrot = new THREE.MeshStandardMaterial({ color: '#e88c47' });
 const sharedSnowmanMaterials = new Set([snow, dark, carrot]);
+const snowmanGeometryCache = new Map();
+const snowmanMaterialCache = new Map();
+function sharedSnowmanGeometry(geometry) {
+  const key = `${geometry.type}:${JSON.stringify(geometry.parameters)}`;
+  let cached = snowmanGeometryCache.get(key);
+  if (cached) { geometry.dispose(); return cached; }
+  geometry.userData.sharedSnowman = true;
+  snowmanGeometryCache.set(key, geometry);
+  return geometry;
+}
+function sharedSnowmanMaterial(key, create) {
+  let material = snowmanMaterialCache.get(key);
+  if (!material) {
+    material = create();
+    material.userData.sharedSnowman = true;
+    sharedSnowmanMaterials.add(material);
+    snowmanMaterialCache.set(key, material);
+  }
+  return material;
+}
+
+const botTagTextures = new Map();
+function botTagTexture(level) {
+  if (!botTagTextures.has(level)) {
+    const canvas = document.createElement('canvas'); canvas.width = 128; canvas.height = 32;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#382b5e'; ctx.beginPath(); ctx.roundRect(2, 2, 124, 28, 9); ctx.fill();
+    ctx.strokeStyle = '#d4bdff'; ctx.lineWidth = 2; ctx.stroke();
+    ctx.fillStyle = '#ffffff'; ctx.font = 'bold 17px monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(`BOT  Lv ${level}`, 64, 16);
+    botTagTextures.set(level, new THREE.CanvasTexture(canvas));
+  }
+  return botTagTextures.get(level);
+}
 
 function makeSnowman(color = '#69a9e8', look = {}) {
   const choices = { hat: 'top-hat', scarf: 'classic', nose: 'carrot', arms: 'twigs', body: 'classic', ...look };
@@ -1014,19 +1216,22 @@ function makeSnowman(color = '#69a9e8', look = {}) {
   if (arms.length !== 2 || arms[0].side === arms[1].side) {
     throw new Error(`Snowman rig must contain one arm per side; found ${arms.length}.`);
   }
-  const accent = new THREE.MeshStandardMaterial({ color, roughness: 0.9 });
+  const accent = sharedSnowmanMaterial(`accent:${color.toLowerCase()}`,
+    () => new THREE.MeshStandardMaterial({ color, roughness: 0.9 }));
   const parts = [rig.baseBall, rig.torsoBall, rig.headBall];
   const torsoRadius = variantConfig.torsoRadius;
   const headRadius = variantConfig.headRadius;
 
   let scarf = null;
+  const detailMeshes = [];
   if (choices.scarf !== 'none') {
-    scarf = new THREE.Mesh(new THREE.TorusGeometry(choices.scarf === 'bowtie' ? torsoRadius * 0.52 : torsoRadius * 0.78, 0.12, 4, 8), accent);
+    scarf = new THREE.Mesh(sharedSnowmanGeometry(new THREE.TorusGeometry(choices.scarf === 'bowtie' ? torsoRadius * 0.52 : torsoRadius * 0.78, 0.12, 4, 8)), accent);
     scarf.position.y = -torsoRadius * 0.74;
     scarf.rotation.x = Math.PI / 2;
     neck.add(scarf);
+    detailMeshes.push(scarf);
     if (choices.scarf !== 'bowtie') {
-      const scarfTail = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.68, 0.08), accent);
+      const scarfTail = new THREE.Mesh(sharedSnowmanGeometry(new THREE.BoxGeometry(0.18, 0.68, 0.08)), accent);
       scarfTail.position.set(torsoRadius * 0.48, -torsoRadius * 0.95, torsoRadius * 0.75);
       scarfTail.rotation.z = -0.16;
       const tailPivot = new THREE.Group();
@@ -1035,54 +1240,56 @@ function makeSnowman(color = '#69a9e8', look = {}) {
       tailPivot.add(scarfTail);
       neck.add(tailPivot);
       rig.scarfTailPivot = tailPivot;
+      detailMeshes.push(scarfTail);
     }
     if (choices.scarf === 'striped') {
-      const stripe = new THREE.Mesh(new THREE.TorusGeometry(torsoRadius * 0.78, 0.035, 3, 8), new THREE.MeshStandardMaterial({ color: '#fff2d1' }));
+      const stripe = new THREE.Mesh(sharedSnowmanGeometry(new THREE.TorusGeometry(torsoRadius * 0.78, 0.035, 3, 8)), sharedSnowmanMaterial('scarf-stripe', () => new THREE.MeshStandardMaterial({ color: '#fff2d1' })));
       stripe.position.copy(scarf.position);
       stripe.rotation.copy(scarf.rotation);
       neck.add(stripe);
+      detailMeshes.push(stripe);
     }
   }
 
   let nose;
   if (choices.nose === 'button') {
-    nose = new THREE.Mesh(new THREE.SphereGeometry(0.13, 6, 5), carrot);
+    nose = new THREE.Mesh(sharedSnowmanGeometry(new THREE.SphereGeometry(0.13, 6, 5)), carrot);
     nose.position.set(0, 0, headRadius * 0.92);
   } else {
-    const noseMaterial = choices.nose === 'golden' ? new THREE.MeshStandardMaterial({ color: '#ffd45a' }) : carrot;
-    nose = new THREE.Mesh(new THREE.ConeGeometry(0.12, 0.48, 5), noseMaterial);
+    const noseMaterial = choices.nose === 'golden' ? sharedSnowmanMaterial('nose-golden', () => new THREE.MeshStandardMaterial({ color: '#ffd45a' })) : carrot;
+    nose = new THREE.Mesh(sharedSnowmanGeometry(new THREE.ConeGeometry(0.12, 0.48, 5)), noseMaterial);
     nose.rotation.x = Math.PI / 2;
     nose.position.set(0, 0, headRadius * 0.82);
   }
   headPivot.add(nose);
 
   const featureScale = headRadius / 0.5;
-  const eye = new THREE.Mesh(new THREE.SphereGeometry(0.067 * featureScale, 6, 5), dark);
+  const eye = new THREE.Mesh(sharedSnowmanGeometry(new THREE.SphereGeometry(0.067 * featureScale, 6, 5)), dark);
   eye.position.set(-0.155 * featureScale, 0.14 * featureScale, headRadius * 0.86);
   const secondEye = eye.clone();
   secondEye.position.x = 0.155 * featureScale;
-  const eyeGlintMaterial = new THREE.MeshBasicMaterial({ color: '#ffffff' });
-  const glint = new THREE.Mesh(new THREE.SphereGeometry(0.02 * featureScale, 5, 4), eyeGlintMaterial);
+  const eyeGlintMaterial = sharedSnowmanMaterial('eye-glint', () => new THREE.MeshBasicMaterial({ color: '#ffffff' }));
+  const glint = new THREE.Mesh(sharedSnowmanGeometry(new THREE.SphereGeometry(0.02 * featureScale, 5, 4)), eyeGlintMaterial);
   glint.position.set(-0.17 * featureScale, 0.16 * featureScale, headRadius * 1.02);
   const secondGlint = glint.clone();
   secondGlint.position.x = 0.14 * featureScale;
-  const cheekMaterial = new THREE.MeshStandardMaterial({ color: '#f2a99d', roughness: 1 });
-  const leftCheek = new THREE.Mesh(new THREE.SphereGeometry(0.075 * featureScale, 6, 4), cheekMaterial);
+  const cheekMaterial = sharedSnowmanMaterial('cheek', () => new THREE.MeshStandardMaterial({ color: '#f2a99d', roughness: 1 }));
+  const leftCheek = new THREE.Mesh(sharedSnowmanGeometry(new THREE.SphereGeometry(0.075 * featureScale, 6, 4)), cheekMaterial);
   leftCheek.scale.set(1.35, 0.58, 0.36);
   leftCheek.position.set(-0.285 * featureScale, -0.025 * featureScale, headRadius * 0.82);
   const rightCheek = leftCheek.clone();
   rightCheek.position.x = 0.285;
   headPivot.add(eye, secondEye, glint, secondGlint, leftCheek, rightCheek);
-  const smileMaterial = new THREE.MeshStandardMaterial({ color: '#26333a', roughness: 0.9 });
+  const smileMaterial = sharedSnowmanMaterial('smile', () => new THREE.MeshStandardMaterial({ color: '#26333a', roughness: 0.9 }));
   for (let i = 0; i < 5; i++) {
     const offset = (i - 2) * 0.095 * featureScale;
-    const coal = new THREE.Mesh(new THREE.SphereGeometry(0.036 * featureScale, 5, 4), smileMaterial);
+    const coal = new THREE.Mesh(sharedSnowmanGeometry(new THREE.SphereGeometry(0.036 * featureScale, 5, 4)), smileMaterial);
     coal.scale.set(1, 0.76, 0.6);
     coal.position.set(offset, -0.14 * featureScale + Math.abs(offset) * 0.28, headRadius * 0.86 - Math.abs(offset) * 0.035);
     headPivot.add(coal);
   }
   for (let i = 0; i < 3; i++) {
-    const button = new THREE.Mesh(new THREE.SphereGeometry(0.075, 6, 5), dark);
+    const button = new THREE.Mesh(sharedSnowmanGeometry(new THREE.SphereGeometry(0.075, 6, 5)), dark);
     button.position.set(0, torsoRadius * 0.55 - i * torsoRadius * 0.62, torsoRadius * 0.88);
     torsoPivot.add(button);
   }
@@ -1092,30 +1299,31 @@ function makeSnowman(color = '#69a9e8', look = {}) {
   headPivot.add(hatPivot);
   if (choices.hat !== 'none') {
     if (choices.hat === 'beanie') {
-      const beanie = new THREE.Mesh(new THREE.SphereGeometry(headRadius * 0.88, 7, 5, 0, Math.PI * 2, 0, Math.PI / 2), accent);
+      const beanie = new THREE.Mesh(sharedSnowmanGeometry(new THREE.SphereGeometry(headRadius * 0.88, 7, 5, 0, Math.PI * 2, 0, Math.PI / 2)), accent);
       beanie.position.y = 0.025;
       hatPivot.add(beanie);
     } else if (choices.hat === 'crown') {
-      const crown = new THREE.Mesh(new THREE.CylinderGeometry(headRadius * 0.7, headRadius * 0.82, headRadius * 0.7, 6), accent);
+      const crown = new THREE.Mesh(sharedSnowmanGeometry(new THREE.CylinderGeometry(headRadius * 0.7, headRadius * 0.82, headRadius * 0.7, 6)), accent);
       crown.position.y = 0.08;
       hatPivot.add(crown);
       for (let i = 0; i < 5; i++) {
-        const spike = new THREE.Mesh(new THREE.ConeGeometry(0.07 * featureScale, 0.2 * featureScale, 4), accent);
+        const spike = new THREE.Mesh(sharedSnowmanGeometry(new THREE.ConeGeometry(0.07 * featureScale, 0.2 * featureScale, 4)), accent);
         const angle = i / 5 * Math.PI * 2;
         spike.position.set(Math.cos(angle) * headRadius * 0.58, headRadius * 0.72, Math.sin(angle) * headRadius * 0.58);
         hatPivot.add(spike);
       }
     } else {
-      const hat = new THREE.Mesh(new THREE.CylinderGeometry(headRadius * 0.62, headRadius * 0.86, headRadius * 0.96, 6), accent);
+      const hat = new THREE.Mesh(sharedSnowmanGeometry(new THREE.CylinderGeometry(headRadius * 0.62, headRadius * 0.86, headRadius * 0.96, 6)), accent);
       hat.position.y = headRadius * 0.45;
       hatPivot.add(hat);
     }
   }
 
   if (choices.arms === 'none') arms.forEach(arm => { arm.mesh.visible = false; });
-  if (choices.arms === 'candy-canes') arms.forEach(arm => arm.mesh.traverse(object => {
-    if (object.isMesh) object.material = new THREE.MeshStandardMaterial({ color: object.material.color, roughness: 0.7 });
-  }));
+  if (choices.arms === 'candy-canes') {
+    const candyTwig = sharedSnowmanMaterial('candy-cane-arms', () => new THREE.MeshStandardMaterial({ color: '#6b513e', roughness: 0.7 }));
+    arms.forEach(arm => arm.mesh.traverse(object => { if (object.isMesh) object.material = candyTwig; }));
+  }
   const healthBack = new THREE.Sprite(new THREE.SpriteMaterial({ color: '#183044', depthTest: false }));
   const visualHeight = (variantConfig.baseRadius * 2 + variantConfig.torsoRadius * 1.68 + variantConfig.headRadius * 1.84) * (variantConfig.visualScaleY || 1);
   healthBack.position.set(0, visualHeight + 0.48, 0);
@@ -1125,53 +1333,83 @@ function makeSnowman(color = '#69a9e8', look = {}) {
   healthFill.position.set(0, visualHeight + 0.48, 0.02);
   healthFill.scale.set(1.7, 0.12, 1);
   group.add(healthFill);
-  const chargeVisual = new THREE.Mesh(new THREE.SphereGeometry(0.28, 8, 6), new THREE.MeshBasicMaterial({ color: '#9deeff', transparent: true, opacity: 0.88 }));
+  const botLabel = new THREE.Sprite(new THREE.SpriteMaterial({ map: botTagTexture(1), transparent: true, depthTest: false }));
+  botLabel.position.y = visualHeight + 0.78;
+  botLabel.scale.set(1.2, 0.3, 1);
+  botLabel.visible = false;
+  group.add(botLabel);
+  const chargeVisual = new THREE.Mesh(sharedSnowmanGeometry(new THREE.SphereGeometry(0.28, 8, 6)), new THREE.MeshBasicMaterial({ color: '#9deeff', transparent: true, opacity: 0.88 }));
   const throwingArm = arms.find(arm => arm.side === 1);
   const handAnchor = throwingArm?.hand || torsoPivot;
   if (!throwingArm) chargeVisual.position.set(0, 0.4, torsoRadius);
   handAnchor.add(chargeVisual);
   chargeVisual.visible = false;
-  const shieldVisual = new THREE.Mesh(new THREE.SphereGeometry(1.35, 8, 6), new THREE.MeshBasicMaterial({ color: '#73dcff', transparent: true, opacity: 0.2, wireframe: true }));
+  const tripleBadgeCanvas = document.createElement('canvas');
+  tripleBadgeCanvas.width = 96; tripleBadgeCanvas.height = 48;
+  const badgeContext = tripleBadgeCanvas.getContext('2d');
+  badgeContext.fillStyle = '#7b43b8'; badgeContext.beginPath(); badgeContext.roundRect(4, 4, 88, 40, 18); badgeContext.fill();
+  badgeContext.fillStyle = '#ffffff'; badgeContext.font = 'bold 28px Arial'; badgeContext.textAlign = 'center';
+  badgeContext.textBaseline = 'middle'; badgeContext.fillText('3x', 48, 24);
+  const tripleBadgeTexture = new THREE.CanvasTexture(tripleBadgeCanvas);
+  tripleBadgeTexture.colorSpace = THREE.SRGBColorSpace;
+  const tripleBadge = new THREE.Sprite(new THREE.SpriteMaterial({ map: tripleBadgeTexture, transparent: true,
+    depthTest: false, depthWrite: false }));
+  tripleBadge.position.set(0, 0.28, 0.12); tripleBadge.scale.set(0.46, 0.23, 1); tripleBadge.visible = false;
+  handAnchor.add(tripleBadge);
+  const shieldVisual = new THREE.Mesh(sharedSnowmanGeometry(new THREE.SphereGeometry(1.35, 8, 6)), sharedSnowmanMaterial('shield-visual', () => new THREE.MeshBasicMaterial({ color: '#73dcff', transparent: true, opacity: 0.2, wireframe: true })));
   shieldVisual.position.y = visualHeight * 0.46;
   shieldVisual.visible = false;
   group.add(shieldVisual);
   group.userData.snowmanRig = rig;
+  const visualBaseline = [];
+  group.traverse(node => {
+    if (node === group) return;
+    const materials = (Array.isArray(node.material) ? node.material : [node.material]).filter(Boolean).map(material => ({
+      material, opacity: material.opacity, transparent: material.transparent, depthWrite: material.depthWrite,
+      color: material.color?.clone()
+    }));
+    visualBaseline.push({ node, parent: node.parent, position: node.position.clone(), quaternion: node.quaternion.clone(),
+      scale: node.scale.clone(), visible: node.visible, castShadow: node.castShadow,
+      receiveShadow: node.receiveShadow, materials });
+  });
   return { group, rig, variantName: rig.variantName, variantConfig, poseRoot, hips: rig.hips, torsoPivot, neck, headPivot, hatPivot, scarf,
-    scarfTailPivot: rig.scarfTailPivot, parts, arms, legs: rig.legs, visualHeight,
-    accent, choices, eyes: [eye, secondEye], eyeGlints: [glint, secondGlint], healthBack, healthFill, chargeVisual, shieldVisual };
+    scarfTailPivot: rig.scarfTailPivot, detailMeshes, parts, arms, legs: rig.legs, handDetails: rig.handDetails, visualHeight,
+    accent, choices, eyes: [eye, secondEye], eyeGlints: [glint, secondGlint], healthBack, healthFill, botLabel, chargeVisual, tripleBadge, shieldVisual, visualBaseline };
 }
 
-function makeTitleSnowman() {
-  const model = makeSnowman('#d94445', { hat: 'top-hat', scarf: 'striped', nose: 'carrot', arms: 'twigs', body: 'classic' });
+function makeTitleSnowman(color = '#d94445', look = { hat: 'top-hat', scarf: 'striped', nose: 'carrot', arms: 'twigs', body: 'classic' }) {
+  const model = makeSnowman(color || '#d94445', look || { hat: 'top-hat', scarf: 'striped', nose: 'carrot', arms: 'twigs', body: 'classic' });
   model.healthBack.visible = false;
   model.healthFill.visible = false;
   model.chargeVisual.visible = false;
   model.shieldVisual.visible = false;
 
   const midnight = new THREE.MeshStandardMaterial({ color: '#172333', roughness: 0.78 });
-  for (const child of model.hatPivot.children) if (child.isMesh) child.material = midnight;
-  const radius = model.variantConfig.headRadius;
-  const brim = new THREE.Mesh(new THREE.CylinderGeometry(radius * 1.02, radius * 1.02, 0.09, 10), midnight);
-  brim.position.y = 0.035;
-  model.hatPivot.add(brim);
-  const hatBand = new THREE.Mesh(new THREE.CylinderGeometry(radius * 0.8, radius * 0.8, 0.095, 8), new THREE.MeshStandardMaterial({ color: '#bd3e3d', roughness: 0.8 }));
-  hatBand.position.y = radius * 0.18;
-  model.hatPivot.add(hatBand);
   const hollyGreen = new THREE.MeshStandardMaterial({ color: '#287b4d', roughness: 0.85 });
-  for (const side of [-1, 1]) {
-    const leaf = new THREE.Mesh(new THREE.SphereGeometry(0.12, 6, 4), hollyGreen);
-    leaf.scale.set(1.45, 0.46, 0.62);
-    leaf.position.set(side * 0.13, radius * 0.67, radius * 0.47);
-    leaf.rotation.z = side * -0.48;
-    model.hatPivot.add(leaf);
+  if ((look?.hat || 'top-hat') === 'top-hat') {
+    for (const child of model.hatPivot.children) if (child.isMesh) child.material = midnight;
+    const radius = model.variantConfig.headRadius;
+    const brim = new THREE.Mesh(new THREE.CylinderGeometry(radius * 1.02, radius * 1.02, 0.09, 10), midnight);
+    brim.position.y = 0.035;
+    model.hatPivot.add(brim);
+    const hatBand = new THREE.Mesh(new THREE.CylinderGeometry(radius * 0.8, radius * 0.8, 0.095, 8), new THREE.MeshStandardMaterial({ color: '#bd3e3d', roughness: 0.8 }));
+    hatBand.position.y = radius * 0.18;
+    model.hatPivot.add(hatBand);
+    for (const side of [-1, 1]) {
+      const leaf = new THREE.Mesh(new THREE.SphereGeometry(0.12, 6, 4), hollyGreen);
+      leaf.scale.set(1.45, 0.46, 0.62);
+      leaf.position.set(side * 0.13, radius * 0.67, radius * 0.47);
+      leaf.rotation.z = side * -0.48;
+      model.hatPivot.add(leaf);
+    }
+    const berryMaterial = new THREE.MeshStandardMaterial({ color: '#e54645', roughness: 0.6 });
+    for (let index = 0; index < 3; index++) {
+      const berry = new THREE.Mesh(new THREE.SphereGeometry(0.055, 7, 5), berryMaterial);
+      berry.position.set((index - 1) * 0.075, radius * 0.64, radius * 0.57);
+      model.hatPivot.add(berry);
+    }
   }
-  const berryMaterial = new THREE.MeshStandardMaterial({ color: '#e54645', roughness: 0.6 });
-  for (let index = 0; index < 3; index++) {
-    const berry = new THREE.Mesh(new THREE.SphereGeometry(0.055, 7, 5), berryMaterial);
-    berry.position.set((index - 1) * 0.075, radius * 0.64, radius * 0.57);
-    model.hatPivot.add(berry);
-  }
-  if (model.scarf) {
+  if (model.scarf && (look?.scarf || 'striped') === 'striped') {
     const greenStripe = new THREE.MeshStandardMaterial({ color: '#2b8052', roughness: 0.86 });
     for (const offset of [-0.32, 0.32]) {
       const stripe = new THREE.Mesh(new THREE.TorusGeometry(model.variantConfig.torsoRadius * 0.78, 0.045, 4, 12), greenStripe);
@@ -1207,10 +1445,10 @@ function disposeSnowman(model) {
   const materials = new Set();
   const textures = new Set();
   model.group.traverse(object => {
-    if (object.geometry) geometries.add(object.geometry);
+    if (object.geometry && !object.geometry.userData.sharedSnowman) geometries.add(object.geometry);
     if (!object.material) return;
     for (const material of Array.isArray(object.material) ? object.material : [object.material]) {
-      if (sharedSnowmanMaterials.has(material)) continue;
+      if (sharedSnowmanMaterials.has(material) || material.userData.sharedSnowman) continue;
       materials.add(material);
       for (const value of Object.values(material)) if (value?.isTexture) textures.add(value);
     }
@@ -1250,6 +1488,16 @@ titleScreen.addEventListener('pointermove', event => {
 titleScreen.addEventListener('pointerdown', event => {
   if (event.pointerType === 'touch') titleScene?.setPointerFromScreen(event.clientX, event.clientY, { touch: true });
 });
+window.addEventListener('pointermove', event => {
+  if (!document.body.classList.contains('scene-shell-active') || event.pointerType === 'touch' || prefersMobileRendering()) return;
+  titleScene?.setPointerFromScreen(event.clientX, event.clientY);
+});
+window.addEventListener('pointerdown', event => {
+  if (document.body.classList.contains('scene-shell-active') && event.pointerType === 'touch') {
+    titleScene?.setPointerFromScreen(event.clientX, event.clientY, { touch: true });
+  }
+});
+window.addEventListener('pointerup', event => { if (event.pointerType === 'touch') titleScene?.clearPointer(); });
 titleScreen.addEventListener('pointerleave', event => {
   titleScreen.style.setProperty('--title-pan-x', '0px');
   titleScreen.style.setProperty('--title-pan-y', '0px');
@@ -1410,6 +1658,7 @@ function updatePlayers(list) {
   }
   for (const data of list) {
     let player = players.get(data.id);
+    let created = false;
     const appearance = JSON.stringify([data.color, data.look]);
     if (!player || player.appearance !== appearance) {
       if (player) {
@@ -1421,20 +1670,34 @@ function updatePlayers(list) {
       const card = document.createElement('div');
       card.className = 'player-card';
       roster.append(card);
-      player = { ...made, card, target: new THREE.Vector3(), appearance, lastX: data.x, lastZ: data.z,
+      player = { ...made, id: data.id, card, target: new THREE.Vector3(), appearance, lastX: data.x, lastZ: data.z,
         animClock: Math.random() * Math.PI * 2, animator: new SnowmanAnimator(), knockedOut: false,
+        visualLifecycle: 'ALIVE', serverAliveSince: performance.now(),
         aimYaw: Number(data.aimYaw ?? data.yaw) || 0, aimPitch: Number(data.aimPitch) || 0,
         aimYawTarget: Number(data.aimYaw ?? data.yaw) || 0, aimPitchTarget: Number(data.aimPitch) || 0,
         aiming: Boolean(data.aiming),
         deathStartedAt: 0, respawnStartedAt: 0, throwStartedAt: 0, throwReleaseStartedAt: 0,
         lastMovedAt: performance.now(), lastTargetX: data.x, lastTargetZ: data.z,
-        lastWalkPuffAt: 0, hitStartedAt: 0,
-        pose: { leanX: 0, leanZ: 0, bodyY: 1, bodyX: 1, bodyZ: 1, lift: 0, headX: 0, headY: 0, hatZ: 0, scarfZ: 0, armX: 0, armZ: 0, twist: 0 },
-        poseFrom: { leanX: 0, leanZ: 0, bodyY: 1, bodyX: 1, bodyZ: 1, lift: 0, headX: 0, headY: 0, hatZ: 0, scarfZ: 0, armX: 0, armZ: 0, twist: 0 } };
+        animationTravelAccumulator: 0, animationDeltaAccumulator: 0,
+        lastWalkPuffAt: 0, lastLandingCount: 0, lastFootprintLandingCount: 0, hitStartedAt: 0,
+        pose: { leanX: 0, leanZ: 0, bodyY: 1, bodyX: 1, bodyZ: 1, lift: 0, gaitLift: 0, headX: 0, headY: 0, hatZ: 0, scarfZ: 0, armX: 0, armZ: 0, twist: 0 },
+        poseTarget: { leanX: 0, leanZ: 0, bodyY: 1, bodyX: 1, bodyZ: 1, lift: 0, gaitLift: 0, headX: 0, headY: 0, hatZ: 0, scarfZ: 0, armX: 0, armZ: 0, twist: 0 },
+        poseFrom: { leanX: 0, leanZ: 0, bodyY: 1, bodyX: 1, bodyZ: 1, lift: 0, gaitLift: 0, headX: 0, headY: 0, hatZ: 0, scarfZ: 0, armX: 0, armZ: 0, twist: 0 } };
       players.set(data.id, player);
+      created = true;
     }
     player.card.style.setProperty('--player-color', data.color);
-    player.card.innerHTML = `${escapeText(data.name)}<small>${data.host ? 'HOST ' : ''}${data.ready ? 'READY' : 'NOT READY'}${gameStatus !== 'LOBBY' ? ` | ${data.score || 0} PTS` : ''}${data.id === myId ? ' | YOU' : ''}</small>`;
+    player.isBot = Boolean(data.isBot);
+    player.botLevel = Number(data.botLevel) || 0;
+    player.botState = data.botState || 'ROAM';
+    player.botLabel.visible = player.isBot;
+    if (player.isBot && player.botLabel.userData.level !== player.botLevel) {
+      player.botLabel.material.map = botTagTexture(player.botLevel);
+      player.botLabel.material.needsUpdate = true;
+      player.botLabel.userData.level = player.botLevel;
+    }
+    if (player.isBot) player.botLabel.position.y = player.visualHeight + 0.78;
+    player.card.innerHTML = `${escapeText(data.name)}${player.isBot ? `<b class="bot-tag">BOT Lv ${player.botLevel}</b>` : ''}<small>${data.host ? 'HOST ' : ''}${data.ready ? 'READY' : 'NOT READY'}${gameStatus !== 'LOBBY' ? ` | ${data.score || 0} PTS` : ''}${data.id === myId ? ' | YOU' : ''}</small>`;
     player.target.set(data.x, 0, data.z);
     player.yaw = data.yaw;
     player.aimYawTarget = Number.isFinite(data.aimYaw) ? data.aimYaw : data.yaw;
@@ -1448,16 +1711,27 @@ function updatePlayers(list) {
     if (Math.hypot(data.x - player.lastTargetX, data.z - player.lastTargetZ) > 0.035) player.lastMovedAt = performance.now();
     player.lastTargetX = data.x;
     player.lastTargetZ = data.z;
-    const knockedOut = data.health <= 0;
+    const alive = typeof data.alive === 'boolean' ? data.alive : Number(data.health) > 0;
+    const knockedOut = !alive;
     const stateChangedAt = performance.now();
+    if (created) {
+      resetVisual(player);
+      traceKnockout('reset done (join)', data.id, player.group.visible);
+    }
     if (knockedOut && !player.knockedOut) {
       player.deathStartedAt = stateChangedAt;
       player.respawnStartedAt = 0;
+      player.visualLifecycle = 'DYING';
     } else if (!knockedOut && player.knockedOut) {
-      player.deathStartedAt = 0;
-      player.respawnStartedAt = stateChangedAt;
+      resetVisual(player, true);
+      traceKnockout('reset done (alive snapshot)', data.id, player.group.visible);
     }
     player.knockedOut = knockedOut;
+    player.serverAliveSince = alive ? (player.serverAliveSince || stateChangedAt) : 0;
+    if (alive && player.group.visible === false && stateChangedAt - player.serverAliveSince > 1000) {
+      console.warn(`[KO] watchdog reset hidden alive rig id=${data.id}`);
+      resetVisual(player, true);
+    }
     player.ready = Boolean(data.ready);
     const healthRatio = THREE.MathUtils.clamp((data.health ?? 100) / 100, 0, 1);
     const showOverheadHealth = !knockedOut && data.id !== myId;
@@ -1469,6 +1743,8 @@ function updatePlayers(list) {
     player.chargeVisual.visible = Boolean(data.charging);
     player.isCharging = Boolean(data.charging);
     player.shieldVisual.visible = (data.powerUpStatus?.shield || 0) > 0;
+    player.tripleBadge.visible = Number(data.powerUpStatus?.tripleSnowballThrows) > 0
+      && Number(data.powerUpStatus?.tripleSnowballSeconds) > 0;
     const chargeRatio = THREE.MathUtils.clamp(data.charge || 0, 0, 1);
     player.chargeRatio = chargeRatio;
     player.chargeVisual.scale.setScalar(0.45 + chargeRatio * 1.25);
@@ -1482,21 +1758,24 @@ function animationMode(player, walkBlend, now) {
   if (player.isCharging) return 'CHARGE';
   if (player.throwReleaseStartedAt && now - player.throwReleaseStartedAt < SNOWMAN_CONFIG.animation.throwSeconds * 1000) return 'THROW';
   if (now - player.hitStartedAt < 240) return 'HIT';
-  if (player.stanceState === 'CROUCHING') return walkBlend > 0.1 ? 'CROUCH_WALK' : 'CROUCH_IDLE';
+  if (player.stanceState === 'CROUCHING') return player.animator.gaitState !== 'IDLE' ? 'CROUCH_WALK' : 'CROUCH_IDLE';
   if (currentRoom?.status === 'RESULTS' && currentRoom.winnerId === player.id) return 'VICTORY';
   if (currentRoom?.status === 'LOBBY' && player.ready) return 'WAVE';
-  if (walkBlend > 0.72) return 'RUN';
-  if (walkBlend > 0.1) return 'WALK';
+  if (player.animator.gaitState === 'RUN') return 'RUN';
+  if (player.animator.gaitState === 'WALK') return 'WALK';
   if (now - player.lastMovedAt > 8000) return 'SHIVER';
   return 'IDLE';
 }
 
-function desiredSnowmanPose(player, mode, now, walkBlend, variantConfig) {
+const REST_POSE = Object.freeze({ leanX: 0, leanZ: 0, bodyY: 1, bodyX: 1, bodyZ: 1,
+  lift: 0, gaitLift: 0, headX: 0, headY: 0, hatZ: 0, scarfZ: 0, armX: 0, armZ: 0, twist: 0 });
+
+function desiredSnowmanPose(player, mode, now, walkBlend, variantConfig, pose) {
   const time = now * 0.001;
   const phase = player.animator.phase;
   const breath = Math.sin(time * SNOWMAN_CONFIG.animation.idleBreathHz * Math.PI * 2 + phase * 0.1);
-  const pose = { leanX: 0, leanZ: 0, bodyY: 1 + breath * 0.012, bodyX: 1, bodyZ: 1,
-    lift: 0, headX: 0, headY: 0, hatZ: 0, scarfZ: 0, armX: 0, armZ: 0, twist: 0 };
+  Object.assign(pose, REST_POSE);
+  pose.bodyY = 1 + breath * 0.012;
   if (mode === 'IDLE') {
     pose.bodyY = 1 + breath * SNOWMAN_CONFIG.animation.idleBreathScale;
     pose.leanZ = Math.sin(time * SNOWMAN_CONFIG.animation.idleSwayHz * Math.PI * 2) * SNOWMAN_CONFIG.animation.idleSwayRadians;
@@ -1512,15 +1791,27 @@ function desiredSnowmanPose(player, mode, now, walkBlend, variantConfig) {
     pose.scarfZ = Math.sin(time * 17) * 0.08;
     pose.armZ = Math.sin(time * 17) * 0.055;
   } else if (mode === 'WALK') {
+    const hopPhase = phase * 2;
+    const airborne = Math.max(0, Math.sin(hopPhase));
+    const landing = Math.pow(Math.max(0, -Math.cos(hopPhase)), 8);
+    const takeoff = Math.pow(Math.max(0, Math.cos(hopPhase)), 8);
+    pose.gaitLift = variantConfig.hitboxHeight * variantConfig.walkHopHs * airborne;
     pose.leanZ = Math.sin(phase) * variantConfig.waddle * 0.72 * walkBlend;
-    pose.bodyY = 1 + Math.abs(Math.sin(phase * 2)) * 0.022 * walkBlend;
+    pose.bodyY = 1 + airborne * 0.025 - landing * 0.06 - takeoff * 0.025;
+    pose.bodyX = 1 + landing * 0.025;
     pose.armZ = Math.sin(phase) * 0.32 * walkBlend;
     pose.armX = Math.sin(phase) * 0.30 * walkBlend;
     pose.scarfZ = Math.sin(phase * 1.6) * 0.035;
   } else if (mode === 'RUN') {
+    const hopPhase = phase * 2;
+    const airborne = Math.max(0, Math.sin(hopPhase));
+    const landing = Math.pow(Math.max(0, -Math.cos(hopPhase)), 8);
+    const takeoff = Math.pow(Math.max(0, Math.cos(hopPhase)), 8);
+    pose.gaitLift = variantConfig.hitboxHeight * variantConfig.runHopHs * airborne;
     pose.leanX = 0.22;
     pose.leanZ = Math.sin(phase) * variantConfig.waddle * 0.9;
-    pose.bodyY = 1 + Math.abs(Math.sin(phase * 2)) * 0.04;
+    pose.bodyY = 1 + airborne * 0.03 - landing * 0.06 - takeoff * 0.035;
+    pose.bodyX = 1 + landing * 0.03;
     pose.armZ = Math.sin(phase) * 0.55;
     pose.armX = Math.sin(phase) * 0.50;
     pose.scarfZ = Math.sin(phase * 1.6) * 0.075;
@@ -1590,11 +1881,11 @@ function desiredSnowmanPose(player, mode, now, walkBlend, variantConfig) {
 function updateSnowmanAnimation(player, now, dt, travel) {
   const variantConfig = player.variantConfig;
   const moveSpeed = travel / Math.max(dt, 0.001);
-  const walkBlend = THREE.MathUtils.clamp(moveSpeed / SNOWMAN_CONFIG.animation.runSpeed, 0, 1);
-  player.animator.advance(dt, travel, variantConfig, moveSpeed > 0.05);
+  player.animator.advance(dt, travel, variantConfig, moveSpeed);
+  const walkBlend = THREE.MathUtils.clamp(player.animator.filteredSpeed / SNOWMAN_CONFIG.animation.runSpeed, 0, 1);
   player.animClock = player.animator.phase;
   const mode = animationMode(player, walkBlend, now);
-  const target = desiredSnowmanPose(player, mode, now, walkBlend, variantConfig);
+  const target = desiredSnowmanPose(player, mode, now, walkBlend, variantConfig, player.poseTarget);
   if (mode !== player.animator.current) {
     // The release snapshot and projectile appear together; align the hand to
     // its release pose immediately, while all locomotion changes still blend.
@@ -1607,7 +1898,7 @@ function updateSnowmanAnimation(player, now, dt, travel) {
     player.pose[key] = THREE.MathUtils.lerp(player.poseFrom[key], target[key], blend);
   }
   const pose = player.pose;
-  player.poseRoot.position.y = pose.lift;
+  player.poseRoot.position.y = pose.lift + pose.gaitLift;
   // The root is for vertical movement and scale only; only the upper torso may lean.
   player.poseRoot.rotation.set(0, 0, 0);
   player.poseRoot.scale.set(pose.bodyX, (variantConfig.visualScaleY || 1) * pose.bodyY, pose.bodyZ);
@@ -1652,11 +1943,13 @@ function updateSnowmanAnimation(player, now, dt, travel) {
     const step = Math.sin(player.animator.phase + (leg.side < 0 ? 0 : Math.PI));
     const moving = mode === 'WALK' || mode === 'RUN' || mode === 'CROUCH_WALK' || mode === 'DASH';
     const crouch = player.stanceState === 'CROUCHING';
-    leg.pivot.position.y = leg.restY + (moving ? Math.max(0, step) * (mode === 'RUN' ? 0.11 : 0.08) : 0);
-    const gaitDistance = variantConfig.strideLength / variantConfig.stepFrequency;
-    leg.pivot.position.z = leg.restZ + (moving ? step * gaitDistance * (mode === 'RUN' ? 0.10 : 0.08) : 0);
-    leg.pivot.rotation.x = moving ? step * 0.14 : 0;
+    const stepLength = variantConfig.hitboxHeight * (mode === 'RUN' ? variantConfig.runStepLengthHs : variantConfig.walkStepLengthHs);
+    const landing = moving ? Math.pow(Math.max(0, -Math.cos((player.animator.phase + (leg.side < 0 ? 0 : Math.PI)) * 2)), 8) : 0;
+    leg.pivot.position.y = leg.restY + (moving ? Math.max(0, step) * variantConfig.hitboxHeight * variantConfig.footLiftHs : 0);
+    leg.pivot.position.z = leg.restZ + (moving ? step * stepLength * (mode === 'RUN' ? 0.22 : 0.18) : 0);
+    leg.pivot.rotation.x = moving ? step * 0.24 : 0;
     leg.pivot.scale.x = crouch ? 1.18 : 1;
+    leg.foot.scale.y = 0.82 * (1 - landing * 0.08);
   }
   if (player.scarfTailPivot) player.scarfTailPivot.rotation.x = pose.scarfZ * 0.65;
   player.group.scale.setScalar(1);
@@ -1668,20 +1961,22 @@ function updateSnowmanAnimation(player, now, dt, travel) {
     const popEase = pop < 1 ? 1 + Math.sin((1 - pop) * Math.PI) * 0.16 * (1 - pop) : 1;
     player.group.scale.setScalar(popEase);
     player.group.position.y = pop < 1 ? Math.sin(pop * Math.PI) * 0.22 : 0;
-    if (pop >= 1) player.respawnStartedAt = 0;
+    if (pop >= 1) {
+      player.respawnStartedAt = 0;
+      player.visualLifecycle = 'ALIVE';
+    }
   }
   const mobileRender = prefersMobileRendering();
   const localPlayer = player.id === myId;
-  if (walkBlend > 0.25 && (!mobileRender || localPlayer)
-    && now - player.lastWalkPuffAt > (mobileRender ? 900 : 650)) {
+  if (player.animator.landingCount !== player.lastLandingCount) {
+    player.lastLandingCount = player.animator.landingCount;
+    if (graphicsPreset !== 'low' && (!mobileRender || localPlayer) && (mode === 'WALK' || mode === 'RUN' || mode === 'CROUCH_WALK')) {
     player.lastWalkPuffAt = now;
-    spawnSnowPuff(player.group.position, player.yaw, '#f5fdff', 0.55);
+      spawnSnowPuff(player.group.position, player.yaw, '#f5fdff', 0.42);
+    }
   }
-  if (mode === 'DASH' && now - player.lastWalkPuffAt > 45) {
-    player.lastWalkPuffAt = now;
-    spawnSnowPuff(player.group.position, player.yaw, '#bdefff', 1.15);
-  }
-  if (!mobileRender && (mode === 'WALK' || mode === 'RUN') && now - player.lastFootprintAt > 440) {
+  if (graphicsPreset !== 'low' && !mobileRender && (mode === 'WALK' || mode === 'RUN') && player.animator.landingCount !== player.lastFootprintLandingCount) {
+    player.lastFootprintLandingCount = player.animator.landingCount;
     player.lastFootprintAt = now;
     spawnFootprint(player);
   }
@@ -1749,7 +2044,7 @@ function localRoomCharge(player) {
 }
 
 function spawnSnowPuff(position, yawValue, color, size) {
-  if (trailParticles.size >= maxTrailParticles) return;
+  if (graphicsPreset === 'low' || trailParticles.size >= maxTrailParticles || activeSnowPuffs >= maxActiveSnowPuffs) return;
   const puff = trailPool.pop() || (trailParticles.size < maxTrailParticles
     ? { particle: new THREE.Mesh(trailGeometry, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.72, depthWrite: false })) }
     : null);
@@ -1759,6 +2054,8 @@ function spawnSnowPuff(position, yawValue, color, size) {
   puff.material.opacity = 0.72;
   puff.start = performance.now();
   puff.lifetime = 420;
+  puff.isSnowPuff = true;
+  activeSnowPuffs++;
   puff.particle.position.set(position.x - Math.sin(yawValue) * 0.5, 0.18, position.z - Math.cos(yawValue) * 0.5);
   puff.particle.scale.setScalar(size);
   scene.add(puff.particle);
@@ -1766,7 +2063,7 @@ function spawnSnowPuff(position, yawValue, color, size) {
 }
 
 function spawnDashLines(player) {
-  if (dashStreaks.length >= 10) return;
+  if (graphicsPreset === 'low' || dashStreaks.length >= 10) return;
   const group = new THREE.Group();
   const material = new THREE.MeshBasicMaterial({ color: '#c7f4ff', transparent: true,
     opacity: 0.64, depthWrite: false });
@@ -1823,7 +2120,7 @@ function updateSnowballs(list = []) {
     item.target.set(ball.x, ball.y, ball.z);
     item.mesh.visible = Boolean(ball.launched);
     if (!ball.launched) continue;
-    if (item.lastTrail.distanceTo(item.target) > 0.68) {
+    if (graphicsPreset !== 'low' && item.lastTrail.distanceTo(item.target) > 0.68) {
       const trail = trailPool.pop() || (trailParticles.size < maxTrailParticles
         ? { particle: new THREE.Mesh(trailGeometry, new THREE.MeshBasicMaterial({ color: '#eefaff', transparent: true, opacity: 0.7, depthWrite: false })) }
         : null);
@@ -1849,8 +2146,8 @@ function updatePowerUps(list = []) {
     if (active.has(id)) { item.removingAt = 0; continue; }
     if (!item.removingAt) { item.removingAt = performance.now(); spawnGiftBurst(item.group.position, item.color); }
   }
-  const colors = { SPEED: '#ef5364', STRONG: '#57c985', SHIELD: '#55b9f5', HEAL: '#f2c14f', EXTRA_LIFE: '#ad78e8' };
-  const symbols = { SPEED: '↟', STRONG: '✦', SHIELD: '◇', HEAL: '+', EXTRA_LIFE: '★' };
+  const colors = { SPEED: '#ef5364', STRONG: '#57c985', SHIELD: '#55b9f5', HEAL: '#f2c14f', TRIPLE_SNOWBALL: '#7700ff' };
+  const symbols = { SPEED: 'SPEED!', STRONG: 'TOUGH!', SHIELD: 'SHIELD!', HEAL: 'REGEN!', TRIPLE_SNOWBALL: 'TRIPPLE SNOWBALL!' };
   for (const pickup of list) {
     if (powerUpMeshes.has(pickup.id)) continue;
     const group = new THREE.Group();
@@ -1883,7 +2180,7 @@ function updatePowerUps(list = []) {
     const context = canvas.getContext('2d');
     context.clearRect(0, 0, 96, 96);
     context.fillStyle = '#ffffff';
-    context.font = 'bold 70px Arial';
+    context.font = pickup.type === 'TRIPLE_SNOWBALL' ? 'bold 28px Arial' : 'bold 70px Arial';
     context.textAlign = 'center';
     context.textBaseline = 'middle';
     context.fillText(symbols[pickup.type] || '✦', 48, 51);
@@ -1915,6 +2212,7 @@ let musicMode = null;
 let musicTimer = 0;
 let musicStep = 0;
 let musicGain = null;
+let musicVolume = Math.max(0, Math.min(1, Number(safeStorageGet('snowmanVolume') ?? 70) / 100));
 
 function setMusicMode(mode) {
   if (musicMode === mode) return;
@@ -1931,7 +2229,7 @@ function syncMusicPlayback() {
   if (musicGain) {
     const now = audioContext.currentTime;
     musicGain.gain.cancelScheduledValues(now);
-    musicGain.gain.setTargetAtTime(muted || !musicMode ? 0 : 0.32, now, 0.12);
+    musicGain.gain.setTargetAtTime(muted || !musicMode ? 0 : 0.32 * musicVolume, now, 0.12);
   }
   if (muted || !musicMode || audioContext.state !== 'running') {
     clearInterval(musicTimer);
@@ -1942,7 +2240,7 @@ function syncMusicPlayback() {
     musicGain = audioContext.createGain();
     musicGain.gain.value = 0;
     musicGain.connect(audioContext.destination);
-    musicGain.gain.setTargetAtTime(0.32, audioContext.currentTime, 0.2);
+    musicGain.gain.setTargetAtTime(0.32 * musicVolume, audioContext.currentTime, 0.2);
   }
   if (musicTimer) return;
   const titleNotes = [659, 784, 880, 784, 698, 587, 523, 587];
@@ -1999,6 +2297,11 @@ function updateEffects(list = []) {
     if (seenEffectIds.has(effect.id)) continue;
     seenEffectIds.add(effect.id);
     if (seenEffectIds.size > 160) seenEffectIds.clear();
+    if (effect.type === 'knockout') {
+      traceKnockout('client received', effect.victimId, players.get(effect.victimId)?.group.visible);
+      dispatchGameEvent('onKnockout', effect);
+      continue;
+    }
     if (effect.type === 'throwStart') {
       if (effect.playerId !== myId) dispatchGameEvent('onThrowStart', { playerId: effect.playerId, local: false });
       continue;
@@ -2072,6 +2375,15 @@ function escapeText(text) {
 }
 
 function renderRoom(room) {
+  const previousRoom = currentRoom;
+  if (previousRoom?.status === 'LOBBY' && room.status === 'LOBBY') {
+    const before = new Set(previousRoom.players.map(player => player.id));
+    const after = new Set(room.players.map(player => player.id));
+    const joined = room.players.find(player => !before.has(player.id));
+    const left = previousRoom.players.find(player => !after.has(player.id));
+    if (joined) showQualityToast(`${joined.name} joined the room.`);
+    else if (left) showQualityToast(`${left.name} left the room.`);
+  }
   if (room.arena) renderArena(room.arena);
   room.arena = currentArena;
   currentRoom = room;
@@ -2081,6 +2393,10 @@ function renderRoom(room) {
       screenFlow.roomLeft();
       screenFlow.enterLobby();
     } else if (room.status === 'IN_GAME' && screenFlow.state === ScreenState.LOBBY) screenFlow.enterGame();
+    else if (room.status === 'IN_GAME' && screenFlow.state === ScreenState.MENU) {
+      screenFlow.enterLobby();
+      screenFlow.enterGame();
+    }
     syncScreenVisibility();
   }
   movementConfig = room.movementConfig || DEFAULT_MOVEMENT_CONFIG;
@@ -2093,7 +2409,25 @@ function renderRoom(room) {
   $('#room-code-mini').textContent = room.roomCode;
   setMusicMode(room.status === 'LOBBY' ? 'LOBBY' : room.status === 'IN_GAME' ? 'MATCH' : null);
   $('#room-corner-label').textContent = room.status === 'IN_GAME' ? 'PLAYERS' : 'ROOM';
-  $('#room-settings-label').textContent = `${room.players.length}/${room.maxPlayers} players  |  First to ${room.scoreGoal}  |  ${room.arena?.title || 'Christmas Arena'}  |  ${room.status === 'LOBBY' ? 'Lobby' : 'Match started'}`;
+  $('#lobby-player-count').textContent = `${room.players.length} / ${room.maxPlayers}`;
+  const roomMeta = $('#room-settings-label');
+  const roomFacts = [
+    ['MAX PLAYERS', room.maxPlayers],
+    ['SCORE GOAL', `First to ${room.scoreGoal}`],
+    ['ARENA', room.arena?.title || 'Christmas Arena']
+  ];
+  if (room.practiceLevel) roomFacts.push(['PRACTICE', `Level ${room.practiceLevel}`]);
+  roomMeta.replaceChildren(...roomFacts.map(([label, value]) => {
+    const chip = document.createElement('span');
+    chip.className = 'lobby-setting-chip';
+    const caption = document.createElement('small');
+    caption.textContent = label;
+    const text = document.createElement('strong');
+    text.textContent = value;
+    chip.append(caption, text);
+    return chip;
+  }));
+  $('#lobby-bot-controls').hidden = room.status !== 'LOBBY' || room.hostId !== myId;
   if (room.status !== 'IN_GAME') {
     const list = $('#player-list');
     list.replaceChildren();
@@ -2101,25 +2435,52 @@ function renderRoom(room) {
       const row = document.createElement('div');
       row.className = 'room-player';
       row.style.setProperty('--player-color', player.color);
-      const identity = document.createElement('span');
-      identity.textContent = player.name + (player.host ? ' (Host)' : '');
+      const avatar = document.createElement('span');
+      avatar.className = 'room-avatar';
+      avatar.textContent = player.isBot ? '🤖' : '☃';
+      const identity = document.createElement('div');
+      identity.className = 'room-player-identity';
+      const name = document.createElement('strong');
+      name.className = 'room-player-name';
+      name.textContent = player.name;
+      identity.append(name);
+      if (player.host) {
+        const hostBadge = document.createElement('span');
+        hostBadge.className = 'host-pill';
+        hostBadge.textContent = 'HOST';
+        identity.append(hostBadge);
+      }
+      if (player.isBot) {
+        const botBadge = document.createElement('span');
+        botBadge.className = 'bot-pill';
+        botBadge.textContent = `BOT Lv ${player.botLevel}`;
+        identity.append(botBadge);
+      }
       const ready = document.createElement('small');
-      ready.className = player.ready ? 'ready-pill' : '';
-      ready.textContent = player.ready ? 'READY' : 'NOT READY';
-      row.append(identity, ready);
+      ready.className = player.ready ? 'ready-pill' : 'not-ready-pill';
+      ready.textContent = player.ready ? '✓ READY' : '○ NOT READY';
+      row.append(avatar, identity, ready);
       list.append(row);
     }
   }
   const self = room.players.find(player => player.id === myId);
+  const isLobbyHost = room.hostId === myId;
+  $('#start-match').hidden = !isLobbyHost;
+  $('#lobby-waiting-host').hidden = isLobbyHost || room.status !== 'LOBBY';
   $('#ready-toggle').textContent = self?.ready ? 'CANCEL READY' : 'READY';
+  $('#ready-toggle').classList.toggle('is-ready', !!self?.ready);
   $('#ready-toggle').disabled = room.status !== 'LOBBY';
   const start = $('#start-match');
-  start.hidden = !self?.host;
+  start.hidden = !isLobbyHost;
   start.disabled = !room.canStart;
   start.textContent = room.status === 'IN_GAME' ? 'MATCH STARTED' : 'START MATCH';
   const previousGameStatus = gameStatus;
   gameStatus = room.status;
   if (room.status === 'IN_GAME' && previousGameStatus !== 'IN_GAME') {
+    for (const player of players.values()) {
+      resetVisual(player);
+      traceKnockout('reset done (match start)', player.id, player.group.visible);
+    }
     $('#room-corner').classList.remove('collapsed');
     $('#room-corner-toggle').setAttribute('aria-expanded', 'true');
     crouchToggled = false;
@@ -2153,12 +2514,26 @@ function renderRoom(room) {
   }
   const resultView = $('#results-view');
   const isResults = room.status === 'RESULTS';
+  $('#hud-coin-chip').hidden = room.status !== 'IN_GAME';
   resultView.hidden = !isResults;
   $('#lobby-content').hidden = isResults;
   if (isResults) {
     const winner = room.players.find(player => player.id === room.winnerId);
     $('#results-winner').textContent = winner ? `${winner.name} wins!` : 'Match complete';
-    $('#results-summary').textContent = `First to ${room.scoreGoal} points`;
+    $('#results-summary').textContent = room.practiceLevel
+      ? `Practice level ${room.practiceLevel} · First to ${room.scoreGoal} points`
+      : `First to ${room.scoreGoal} points`;
+    const localPlayer = room.players.find(player => player.id === myId);
+    const practiceReward = localPlayer?.botRewardBreakdown;
+    const localReward = room.practiceLevel ? (practiceReward ? { ...practiceReward,
+      participation: 0, firstWinOfDay: practiceReward.firstClearBonus } : null) : localPlayer?.coinBreakdown;
+    $('#results-coins').textContent = localReward
+      ? `KOs +${localReward.kills} · Win +${localReward.winBonus} · Participation +${localReward.participation} · Daily win +${localReward.firstWinOfDay} = +${localReward.total} coins · Balance ${localReward.newBalance}`
+      : 'Coin rewards unavailable for this match.';
+    if (room.practiceLevel && practiceReward) {
+      $('#results-coins').textContent = `Bot KOs +${practiceReward.kills} · Level win +${practiceReward.winBonus} · First clear +${practiceReward.firstClearBonus} = +${practiceReward.total} coins · Balance ${practiceReward.newBalance}${practiceReward.diminished ? ' · Reduced after many matches this hour.' : ''}`;
+      if (!practiceReward.eligible) $('#results-coins').textContent += ' Rewards require a match of at least 60 seconds.';
+    }
     const sorted = [...room.players].sort((a, b) => (b.score || 0) - (a.score || 0));
     $('#results-scoreboard').replaceChildren(...sorted.map((player, index) => {
       const row = document.createElement('div');
@@ -2166,7 +2541,7 @@ function renderRoom(room) {
       const place = document.createElement('span');
       place.textContent = `#${index + 1}`;
       const name = document.createElement('strong');
-      name.textContent = player.name;
+      name.textContent = player.isBot ? `${player.name} · BOT Lv ${player.botLevel}` : player.name;
       const score = document.createElement('b');
       score.textContent = `${player.score || 0} PTS`;
       row.append(place, name, score);
@@ -2175,14 +2550,18 @@ function renderRoom(room) {
     const host = room.hostId === myId;
     $('#restart-match').hidden = !host;
     $('#back-to-lobby').hidden = !host;
-    $('#results-host-note').textContent = host ? 'Choose a rematch or return everyone to the lobby.' : 'Waiting for the host to choose what happens next.';
+    $('#results-host-note').textContent = room.practiceLevel && practiceReward
+      ? `Practice rewards are server-authoritative.${practiceReward.highestLevelUnlocked > room.practiceLevel ? ` Level ${practiceReward.highestLevelUnlocked} unlocked!` : ''}`
+      : host ? 'Choose a rematch or return everyone to the lobby.' : 'Waiting for the host to choose what happens next.';
     const resultKey = `${room.roomCode}:${room.winnerId}`;
     if (lastResultsHandled !== resultKey) {
       lastResultsHandled = resultKey;
       accountRequest('/profile').then(profile => {
         currentProfile = profile;
         const achievements = profile.achievements.length ? profile.achievements.join(', ') : 'None yet';
-        $('#profile-stats').textContent = `Wins: ${profile.wins}\nTotal score: ${profile.totalScore}\nGames played: ${profile.gamesPlayed}\nAchievements: ${achievements}`;
+        $('#profile-stats').textContent = `Wins: ${profile.wins}\nTotal score: ${profile.totalScore}\nGames played: ${profile.gamesPlayed}\nAchievements: ${achievements}\nLifetime earned: ${profile.lifetimeEarned || 0} | spent: ${profile.lifetimeSpent || 0}`;
+        renderProfileCoins(profile);
+        renderBotProgress(profile);
       }).catch(() => {});
     }
   } else {
@@ -2199,6 +2578,7 @@ function renderRoom(room) {
   updateEffects(room.effects || []);
   const localState = room.players.find(player => player.id === myId);
   if (localState) {
+    updateCoinCounter(localState.coinBalance, localState.pendingCoins);
     const zone = room.arena?.zones?.find(candidate => Math.abs(localState.x - candidate.x) <= candidate.width / 2 && Math.abs(localState.z - candidate.z) <= candidate.depth / 2);
     if (zone?.name && zone.name !== lastZoneName) {
       lastZoneName = zone.name;
@@ -2235,20 +2615,25 @@ function renderRoom(room) {
     powerupStatus.replaceChildren();
     const giftInfo = { speed: ['↟', '#ef5364'], strong: ['✦', '#57c985'], shield: ['◇', '#55b9f5'], heal: ['+', '#f2c14f'] };
     for (const [key, value] of Object.entries(localState.powerUpStatus || {})) {
-      if (key === 'extraLives' || !(value > 0) || !giftInfo[key]) continue;
+      if (!(value > 0) || !giftInfo[key]) continue;
       const [symbol, color] = giftInfo[key];
-      const chip = document.createElement('span'); chip.className = 'powerup-chip'; chip.style.setProperty('--gift-color', color);
+    const chip = document.createElement('span'); chip.className = 'powerup-chip'; chip.style.setProperty('--gift-color', color);
       chip.style.setProperty('--gift-progress', `${THREE.MathUtils.clamp(Number(value) / 8, 0, 1) * 100}%`);
       const icon = document.createElement('b'); icon.textContent = symbol;
       const timer = document.createElement('small'); timer.textContent = `${Math.ceil(value)}s`;
       chip.append(icon, timer); powerupStatus.append(chip);
     }
-    if (localState.powerUpStatus?.extraLives) {
+    const tripleThrows = Number(localState.powerUpStatus?.tripleSnowballThrows) || 0;
+    const tripleSeconds = Number(localState.powerUpStatus?.tripleSnowballSeconds) || 0;
+    if (tripleThrows > 0 && tripleSeconds > 0) {
       const chip = document.createElement('span'); chip.className = 'powerup-chip'; chip.style.setProperty('--gift-color', '#ad78e8');
-      chip.innerHTML = `<b>★</b><small>×${Number(localState.powerUpStatus.extraLives)}</small>`; powerupStatus.append(chip);
+      chip.style.setProperty('--gift-progress', `${THREE.MathUtils.clamp(tripleSeconds / 12, 0, 1) * 100}%`);
+      const icon = document.createElement('b'); icon.textContent = '●●●'; icon.style.fontSize = '5px';
+      const count = document.createElement('small'); count.textContent = String(tripleThrows);
+      chip.append(icon, count); powerupStatus.append(chip);
     }
   }
-  $('#match-scores').textContent = `${room.players.map(player => `${player.name} ${player.score || 0}`).join(' / ')} — FIRST TO ${room.scoreGoal}`;
+  $('#match-scores').textContent = `${room.players.map(player => `${player.isBot ? `Lv${player.botLevel} ` : ''}${player.name} ${player.score || 0}`).join(' / ')} — FIRST TO ${room.scoreGoal}`;
   updatePowerUps(room.powerUps || []);
 }
 
@@ -2329,20 +2714,26 @@ function send(message) {
 
 function syncScreenVisibility(animateTitle = true) {
   const state = screenFlow.state;
+  const gameMode = state === ScreenState.GAME || state === ScreenState.PAUSE || state === ScreenState.RESULTS;
+  setScreenMode(gameMode ? 'game' : 'menu');
   const quitReturnState = state === ScreenState.QUIT_CONFIRM ? screenFlow.returnState : null;
   const titleActive = state === ScreenState.TITLE || quitReturnState === ScreenState.TITLE;
   const loginActive = state === ScreenState.LOGIN || quitReturnState === ScreenState.LOGIN;
   const profileActive = [ScreenState.MENU, ScreenState.LOBBY, ScreenState.GAME].includes(state)
     || [ScreenState.MENU, ScreenState.LOBBY, ScreenState.GAME].includes(quitReturnState);
+  const sceneActive = titleActive || loginActive || (profileActive && (state === ScreenState.MENU || quitReturnState === ScreenState.MENU));
   document.body.classList.toggle('title-active', titleActive);
   document.body.classList.toggle('login-active', loginActive);
   document.body.classList.toggle('logged-in', profileActive);
+  document.body.classList.toggle('scene-shell-active', sceneActive);
   accountPanel.hidden = !(loginActive || profileActive);
   authView.hidden = !loginActive;
   profileView.hidden = !profileActive;
+  // The menu is active while the room chooser and lobby are both closed.
+  $('#main-menu-view').hidden = !profileActive || !roomMenu.hidden || !lobbyView.hidden;
   thanksScreen.hidden = state !== ScreenState.THANKS;
 
-  if (titleActive) {
+  if (sceneActive) {
     clearTimeout(titleHideTimer);
     titleScreen.hidden = false;
     titleScreen.inert = false;
@@ -2361,14 +2752,44 @@ function syncScreenVisibility(animateTitle = true) {
   }
 }
 
+function setScreenMode(mode) {
+  document.body.classList.toggle('screen-mode-game', mode === 'game');
+  document.body.classList.toggle('screen-mode-menu', mode === 'menu');
+  const debug = document.getElementById('ui-layout-debug');
+  if (!debug || location.hash !== '#debug') return;
+  const root = document.querySelector('.account-panel:not([hidden]) #main-menu-view:not([hidden]), .account-panel:not([hidden]) #auth-view:not([hidden]), .pause-card, .results-view');
+  debug.textContent = `${innerWidth}×${innerHeight} · ${mode} · scroll ${root ? `${root.scrollHeight}/${root.clientHeight}` : 'n/a'} · touch ${debug.dataset.touchTarget || '—'}`;
+}
+
+if (location.hash === '#debug') {
+  const debug = document.createElement('output');
+  debug.id = 'ui-layout-debug';
+  debug.className = 'ui-layout-debug';
+  document.body.append(debug);
+  document.addEventListener('pointerdown', event => {
+    debug.dataset.touchTarget = document.elementFromPoint(event.clientX, event.clientY)?.closest('button,input,select,details,.ui-sign,.account-panel')?.id || document.elementFromPoint(event.clientX, event.clientY)?.tagName || 'unknown';
+    setScreenMode(document.body.classList.contains('screen-mode-game') ? 'game' : 'menu');
+  }, { passive: true });
+  addEventListener('resize', () => setScreenMode(document.body.classList.contains('screen-mode-game') ? 'game' : 'menu'));
+}
+
 function openLoginScreen(message = 'Log in to open your saved profile.') {
   setMusicMode(null);
   if (screenFlow.state === ScreenState.TITLE) screenFlow.play(false);
+  accountMode = 'login';
+  $('#account-submit').textContent = 'LOG IN';
+  $('#login-tab').classList.add('is-active');
+  $('#register-tab').classList.remove('is-active');
+  $('#login-tab').setAttribute('aria-selected', 'true');
+  $('#register-tab').setAttribute('aria-selected', 'false');
+  $('#account-password').autocomplete = 'current-password';
   authView.hidden = false;
   profileView.hidden = true;
   roomMenu.hidden = false;
   lobbyView.hidden = true;
   accountMessage.textContent = message;
+  $('#account-error').hidden = true;
+  $('#account-error').textContent = '';
   syncScreenVisibility();
   $('#account-username').focus({ preventScroll: true });
 }
@@ -2382,13 +2803,21 @@ function showProfile(profile) {
   currentProfile = profile;
   currentProfile.snowmanLook ||= { hat: 'top-hat', scarf: 'classic', nose: 'carrot', arms: 'twigs', body: 'classic' };
   roomMenu.hidden = false;
+  $('#main-menu-view').hidden = false;
+  roomMenu.hidden = true;
+  roomMenu.classList.remove('profile-only');
   lobbyView.hidden = true;
   syncScreenVisibility();
   accountMessage.textContent = `Signed in as ${profile.username}.`;
+  $('#menu-player-name').textContent = profile.username;
   $('#profile-username').value = profile.username;
   const achievements = profile.achievements.length ? profile.achievements.join(', ') : 'None yet';
-  $('#profile-stats').textContent = `Wins: ${profile.wins}\nTotal score: ${profile.totalScore}\nGames played: ${profile.gamesPlayed}\nAchievements: ${achievements}`;
+  $('#profile-stats').textContent = `Wins: ${profile.wins}\nTotal score: ${profile.totalScore}\nGames played: ${profile.gamesPlayed}\nAchievements: ${achievements}\nLifetime earned: ${profile.lifetimeEarned || 0} | spent: ${profile.lifetimeSpent || 0}`;
+  $('#menu-player-name').textContent = profile.username;
+  renderProfileCoins(profile);
+  renderBotProgress(profile);
   setLookControls(profile.snowmanLook, profile.snowmanColor);
+  titleScene?.setAppearance(profile.snowmanColor, profile.snowmanLook);
   connect();
 }
 
@@ -2412,23 +2841,123 @@ $('#account-mode').addEventListener('click', () => {
   accountMode = accountMode === 'login' ? 'register' : 'login';
   $('#account-submit').textContent = accountMode === 'login' ? 'LOG IN' : 'REGISTER';
   $('#account-mode').textContent = accountMode === 'login' ? 'CREATE ACCOUNT' : 'BACK TO LOG IN';
+  $('#login-tab').classList.toggle('is-active', accountMode === 'login');
+  $('#register-tab').classList.toggle('is-active', accountMode === 'register');
+  $('#login-tab').setAttribute('aria-selected', String(accountMode === 'login'));
+  $('#register-tab').setAttribute('aria-selected', String(accountMode === 'register'));
   $('#account-password').autocomplete = accountMode === 'login' ? 'current-password' : 'new-password';
   accountMessage.textContent = accountMode === 'login' ? 'Log in to open your saved profile.' : 'Use a password with at least 8 characters.';
+  $('#account-error').hidden = true;
+  $('#account-error').textContent = '';
+});
+
+$('#login-tab').addEventListener('click', () => { if (accountMode !== 'login') $('#account-mode').click(); });
+$('#register-tab').addEventListener('click', () => { if (accountMode !== 'register') $('#account-mode').click(); });
+$('#password-visibility').addEventListener('click', event => {
+  const password = $('#account-password');
+  const reveal = password.type === 'password';
+  password.type = reveal ? 'text' : 'password';
+  event.currentTarget.textContent = reveal ? 'HIDE' : 'SHOW';
+  event.currentTarget.setAttribute('aria-label', reveal ? 'Hide password' : 'Show password');
+  event.currentTarget.setAttribute('aria-pressed', String(reveal));
+});
+$('#login-back').addEventListener('click', () => {
+  if (screenFlow.state !== ScreenState.LOGIN) return;
+  screenFlow.logout();
+  setMusicMode('TITLE');
+  syncScreenVisibility();
+});
+
+$('#menu-play').addEventListener('click', () => {
+  $('#main-menu-view').hidden = true;
+  roomMenu.hidden = false;
+  roomMenu.classList.remove('profile-only');
+});
+$('#menu-profile').addEventListener('click', () => {
+  $('#main-menu-view').hidden = true;
+  roomMenu.hidden = false;
+  roomMenu.classList.add('profile-only');
+});
+$('#menu-back').addEventListener('click', () => {
+  roomMenu.hidden = true;
+  roomMenu.classList.remove('profile-only');
+  $('#main-menu-view').hidden = false;
+});
+$('#menu-logout').addEventListener('click', () => { if (window.confirm('Log out of this account?')) logoutAccount(); });
+function showMenuSubscreen(id) {
+  $('#main-menu-view').hidden = true;
+  $('#menu-how-to-view').hidden = id !== 'menu-how-to-view';
+  $('#menu-settings-view').hidden = id !== 'menu-settings-view';
+}
+$('#menu-how-to').addEventListener('click', () => showMenuSubscreen('menu-how-to-view'));
+$('#menu-settings').addEventListener('click', () => showMenuSubscreen('menu-settings-view'));
+document.querySelectorAll('[data-menu-back]').forEach(button => button.addEventListener('click', () => {
+  $('#menu-how-to-view').hidden = true;
+  $('#menu-settings-view').hidden = true;
+  $('#main-menu-view').hidden = false;
+}));
+$('#settings-fullscreen').addEventListener('click', toggleFullscreen);
+$('#settings-invert-x').checked = invertX;
+$('#settings-invert-y').checked = invertY;
+$('#settings-invert-x').addEventListener('change', e => { invertX = e.target.checked; safeStorageSet('snowmanInvertX', String(invertX)); $('#invert-x').checked = invertX; });
+$('#settings-invert-y').addEventListener('change', e => { invertY = e.target.checked; safeStorageSet('snowmanInvertY', String(invertY)); $('#invert-y').checked = invertY; });
+const crosshairColor = safeStorageGet('snowmanCrosshairColor') || '#f8fcff';
+$('#settings-crosshair-color').value = crosshairColor;
+document.documentElement.style.setProperty('--crosshair-color', crosshairColor);
+$('#settings-crosshair-color').addEventListener('input', e => {
+  document.documentElement.style.setProperty('--crosshair-color', e.target.value);
+  safeStorageSet('snowmanCrosshairColor', e.target.value);
+});
+document.querySelectorAll('[data-quality]').forEach(button => button.addEventListener('click', () => {
+  $('#graphics-quality').value = button.dataset.quality;
+  setGraphicsPreset(button.dataset.quality, false);
+}));
+$('.touch-settings').hidden = !touchDevice;
+$('#settings-customize-controls').addEventListener('click', () => setControlEditMode(true));
+const savedSensitivity = Number(safeStorageGet('snowmanLookSensitivity') || 100);
+$('#menu-sensitivity').value = String(savedSensitivity);
+$('#menu-sensitivity').addEventListener('input', e => {
+  lookSensitivity = Math.max(0.3, Math.min(1.5, Number(e.target.value) / 100));
+  safeStorageSet('snowmanLookSensitivity', e.target.value);
+});
+$('#menu-volume').value = safeStorageGet('snowmanVolume') || '70';
+$('#menu-volume').addEventListener('input', e => {
+  musicVolume = Math.max(0, Math.min(1, Number(e.target.value) / 100));
+  safeStorageSet('snowmanVolume', e.target.value);
+  syncMusicPlayback();
 });
 
 $('#account-form').addEventListener('submit', async event => {
   event.preventDefault();
   unlockAudio();
   enterFullscreen();
+  const username = $('#account-username').value.trim();
+  const password = $('#account-password').value;
+  const validationMessage = !username ? 'Enter your username.'
+    : !password ? 'Enter your password.'
+      : accountMode === 'register' && password.length < 8 ? 'Use a password with at least 8 characters.' : '';
+  if (validationMessage) {
+    $('#account-error').textContent = validationMessage;
+    $('#account-error').hidden = false;
+    $('#account-username').setAttribute('aria-invalid', String(!username));
+    $('#account-password').setAttribute('aria-invalid', String(!password || (accountMode === 'register' && password.length < 8)));
+    return;
+  }
+  $('#account-error').hidden = true;
+  $('#account-error').textContent = '';
   try {
     const result = await accountRequest(accountMode === 'login' ? '/login' : '/register', 'POST', {
-      username: $('#account-username').value,
-      password: $('#account-password').value
+      username,
+      password
     });
     sessionStorage.setItem('snowmanSession', result.token);
     $('#account-password').value = '';
     showProfile(result.profile);
-  } catch (error) { accountMessage.textContent = error.message; }
+  } catch (error) {
+    $('#account-error').textContent = error.message;
+    $('#account-error').hidden = false;
+    accountMessage.textContent = 'Please check your sign-in details.';
+  }
 });
 
 $('#title-play').addEventListener('click', async () => {
@@ -2521,6 +3050,34 @@ $('#quit-confirm').addEventListener('click', async () => {
   $('#pause-menu').hidden = true;
   screenFlow.confirmQuit();
   syncScreenVisibility(false);
+
+function syncStyleGuideRoute() {
+  const show = isDevelopmentBuild && location.hash.toLowerCase() === '#styleguide';
+  $('#style-guide').hidden = !show;
+  document.body.classList.toggle('style-guide-open', show);
+}
+window.addEventListener('hashchange', syncStyleGuideRoute);
+syncStyleGuideRoute();
+
+const accountInputs = [$('#account-username'), $('#account-password')];
+function syncKeyboardLayout() {
+  const viewport = window.visualViewport;
+  const inputFocused = accountInputs.includes(document.activeElement);
+  const keyboardOpen = inputFocused && viewport && window.innerHeight - viewport.height > 140;
+  document.body.classList.toggle('keyboard-open', Boolean(keyboardOpen));
+  if (keyboardOpen) requestAnimationFrame(() => titleScene?.resize());
+}
+for (const input of accountInputs) {
+  input.addEventListener('focus', syncKeyboardLayout);
+  input.addEventListener('blur', () => requestAnimationFrame(syncKeyboardLayout));
+  input.addEventListener('input', () => {
+    input.removeAttribute('aria-invalid');
+    if (accountInputs.every(field => field.value.trim())) $('#account-error').hidden = true;
+  });
+}
+window.visualViewport?.addEventListener('resize', syncKeyboardLayout);
+window.visualViewport?.addEventListener('scroll', syncKeyboardLayout);
+window.addEventListener('resize', syncKeyboardLayout);
   try { window.close(); } catch { /* The thanks view is the supported in-page exit. */ }
   if (!window.closed) {
     thanksScreen.hidden = false;
@@ -2584,12 +3141,13 @@ function resetToTitle(message) {
   syncScreenVisibility();
 }
 
-$('#logout').addEventListener('click', async () => {
+async function logoutAccount() {
   try {
     await accountRequest('/logout', 'POST');
     resetToTitle('You are logged out.');
   } catch (error) { accountMessage.textContent = error.message; }
-});
+}
+$('#logout').addEventListener('click', logoutAccount);
 
 $('#delete-account').addEventListener('click', async () => {
   if (!confirm('Permanently delete this account and its saved profile?')) return;
@@ -2606,6 +3164,16 @@ $('#host-room').addEventListener('click', () => { unlockAudio(); enterFullscreen
   mapSize: $('#map-size').value
 }); });
 $('#join-room').addEventListener('click', () => { unlockAudio(); send({ type: 'joinRoom', roomCode: $('#room-code-input').value.trim().toUpperCase() }); });
+$('#play-vs-bots').addEventListener('click', () => {
+  unlockAudio();
+  send({ type: 'practiceBots', level: Number($('#practice-bot-level').value) || 1 });
+});
+$('#lobby-add-bots').addEventListener('click', () => {
+  const level = Number($('#lobby-bot-level').value) || 1;
+  send({ type: 'addBots', level });
+  $('#lobby-bot-message').textContent = `Adding level ${level} bots…`;
+});
+$('#practice-bot-level').addEventListener('change', () => renderBotProgress());
 $('#room-code-input').addEventListener('input', event => { event.target.value = event.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5); });
 $('#ready-toggle').addEventListener('click', () => {
   const self = currentRoom?.players.find(player => player.id === myId);
@@ -2615,6 +3183,7 @@ $('#start-match').addEventListener('click', () => { enterFullscreen(); send({ ty
 $('#restart-match').addEventListener('click', () => send({ type: 'restart' }));
 $('#back-to-lobby').addEventListener('click', () => send({ type: 'backToLobby' }));
 $('#leave-room').addEventListener('click', () => send({ type: 'leave' }));
+$('#lobby-back').addEventListener('click', () => $('#leave-room').click());
 const mobilePauseButton = $('#mobile-leave');
 function openMobilePause() {
   if (gameStatus !== 'IN_GAME') return;
@@ -2642,16 +3211,16 @@ $('#limit-vertical').checked = limitVerticalAngle;
 $('#limit-vertical').addEventListener('change', event => { limitVerticalAngle = event.target.checked; localStorage.setItem('snowmanLimitVertical', String(limitVerticalAngle)); });
 $('#graphics-quality').value = graphicsPreset;
 $('#graphics-quality').addEventListener('change', event => {
-  graphicsPreset = event.target.value; localStorage.setItem('snowmanGraphics', graphicsPreset);
-  renderQuality = graphicsPreset === 'low' ? 0.42 : graphicsPreset === 'high' ? 0.82 : 0.62;
-  applyArenaGraphicsPreset();
-  resizeRenderers();
+  setGraphicsPreset(event.target.value, false);
 });
 function syncSoundControls() {
   const menuSound = $('#mute-audio');
   const titleSound = $('#title-sound-toggle');
+  const mainMenuSound = $('#menu-mute-audio');
   menuSound.textContent = muted ? 'SOUND: OFF' : 'SOUND: ON';
+  mainMenuSound.textContent = muted ? 'SOUND: OFF' : 'SOUND: ON';
   menuSound.setAttribute('aria-pressed', String(muted));
+  mainMenuSound.setAttribute('aria-pressed', String(muted));
   titleSound.setAttribute('aria-pressed', String(muted));
   titleSound.setAttribute('aria-label', muted ? 'Turn sound on' : 'Turn sound off');
   titleSound.querySelector('span').textContent = muted ? '♪̸' : '♫';
@@ -2669,6 +3238,18 @@ function toggleSound() {
 syncSoundControls();
 $('#mute-audio').addEventListener('click', toggleSound);
 $('#title-sound-toggle').addEventListener('click', toggleSound);
+$('#menu-mute-audio').addEventListener('click', toggleSound);
+function selectLobbyPane(name) {
+  const snowman = name === 'snowman';
+  $('#lobby-room-pane').hidden = snowman;
+  $('#lobby-snowman-pane').hidden = !snowman;
+  $('#lobby-room-tab').classList.toggle('active', !snowman);
+  $('#lobby-snowman-tab').classList.toggle('active', snowman);
+  if (snowman) requestAnimationFrame(resizeRenderers);
+}
+$('#lobby-room-tab').addEventListener('click', () => selectLobbyPane('room'));
+$('#lobby-snowman-tab').addEventListener('click', () => selectLobbyPane('snowman'));
+$('#lobby-fullscreen').addEventListener('click', toggleFullscreen);
 function toggleAim() {
   aimMode = !aimMode;
   if (aimMode) {
@@ -2850,7 +3431,7 @@ function drawMinimap(now = performance.now()) {
   for (const pickup of currentRoom.powerUps || []) {
     const at = localPoint(pickup.x, pickup.z);
     if (Math.hypot(at.x - center, at.y - center) > edge) continue;
-    ctx.fillStyle = ({ SPEED: '#ef5364', STRONG: '#57c985', SHIELD: '#55b9f5', HEAL: '#f2c14f', EXTRA_LIFE: '#ad78e8' })[pickup.type] || '#efb836';
+    ctx.fillStyle = ({ SPEED: '#ef5364', STRONG: '#57c985', SHIELD: '#55b9f5', HEAL: '#f2c14f', TRIPLE_SNOWBALL: '#ad78e8' })[pickup.type] || '#efb836';
     ctx.fillRect(at.x - 3.5, at.y - 2.8, 7, 6);
     ctx.fillRect(at.x - 4.2, at.y - 4.5, 8.4, 2.2);
     ctx.fillStyle = '#fff1cb'; ctx.fillRect(at.x - 0.7, at.y - 4.5, 1.4, 7.7); ctx.fillRect(at.x - 3.8, at.y - 1.2, 7.6, 1.4);
@@ -3103,11 +3684,52 @@ renderer.domElement.addEventListener('pointermove', event => {
 });
 
 const clock = new THREE.Clock();
+let pendingRenderFrame = 0;
+function requestRenderFrame() {
+  if (!document.hidden && !pendingRenderFrame) pendingRenderFrame = requestAnimationFrame(render);
+}
+
+function updatePerformanceHud(now, dt) {
+  const frameMs = dt * 1000;
+  frameTimeAverage += (frameMs - frameTimeAverage) * 0.08;
+  if (!performanceOverlayVisible || now - performanceHudUpdatedAt < 250) return;
+  performanceHudUpdatedAt = now;
+  performanceOverlay.textContent = `FPS ${Math.round(1000 / Math.max(1, frameTimeAverage))}  |  FRAME ${frameTimeAverage.toFixed(1)} ms\nANIMATION ${animatorTimeThisFrame.toFixed(2)} ms  |  ${graphicsPreset.toUpperCase()}\nDRAW CALLS ${renderer.info.render.calls}  |  TRIANGLES ${renderer.info.render.triangles}`;
+}
+
+function showQualityToast(message) {
+  if (!qualityToast) return;
+  qualityToast.textContent = message;
+  qualityToast.hidden = false;
+  clearTimeout(qualityToastTimer);
+  qualityToastTimer = setTimeout(() => { qualityToast.hidden = true; }, 2600);
+}
+
+function setGraphicsPreset(nextPreset, automatic) {
+  const validPresets = ['low', 'medium', 'high'];
+  if (!validPresets.includes(nextPreset) || graphicsPreset === nextPreset) return;
+  graphicsPreset = nextPreset;
+  if (!automatic) belowFortyDuration = 0;
+  $('#graphics-quality').value = graphicsPreset;
+  safeStorageSet('snowmanGraphics', graphicsPreset);
+  document.querySelectorAll('[data-quality]').forEach(button => button.classList.toggle('active', button.dataset.quality === graphicsPreset));
+  if (automatic) showQualityToast(`Performance is low. Graphics changed to ${graphicsPreset.toUpperCase()}.`);
+  applyArenaGraphicsPreset();
+  resizeRenderers();
+}
+
 function render(now) {
+  pendingRenderFrame = 0;
+  animatorTimeThisFrame = 0;
   let renderStage = 'frame setup';
   let sceneRendered = false;
   try {
   const dt = Math.min(clock.getDelta(), 0.05);
+  renderedFrameCount++;
+  if (renderer.shadowMap.enabled && now - lastShadowUpdateAt >= 120) {
+    renderer.shadowMap.needsUpdate = true;
+    lastShadowUpdateAt = now;
+  }
   renderStage = 'quality tuning';
   tuneRenderQuality(now);
   renderStage = 'player movement and animation';
@@ -3132,6 +3754,9 @@ function render(now) {
       aimYaw: aimYawInitialized ? aimYawCache : inputYaw, aimPitch: aimPitchCache,
       aiming: aimMode, crouch, dash });
   }
+  camera.updateMatrixWorld();
+  playerFrustumMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+  playerFrustum.setFromProjectionMatrix(playerFrustumMatrix);
   let local;
   for (const [id, player] of players) {
     const beforeX = player.group.position.x;
@@ -3147,12 +3772,37 @@ function render(now) {
     player.group.rotation.y = Math.atan2(Math.sin(player.group.rotation.y + yawStep),
       Math.cos(player.group.rotation.y + yawStep));
     const travel = Math.hypot(player.group.position.x - beforeX, player.group.position.z - beforeZ);
-    try {
-      updateSnowmanAnimation(player, now, dt, travel);
-    } catch (error) {
-      // A malformed model must not prevent the camera, scene, or other players
-      // from updating. Keep the error visible for diagnosis and skip this rig.
-      reportClientError(`player animation / ${player.variantName || player.id}`, error);
+    const isLocal = id === myId;
+    const farPlayer = !isLocal && player.group.position.distanceTo(camera.position) > 25;
+    player.rig?.setDetailLevel(farPlayer);
+    if (player.detailMeshes) for (const detail of player.detailMeshes) detail.visible = !farPlayer;
+    if (player.scarfTailPivot) player.scarfTailPivot.visible = !farPlayer;
+    if (player.handDetails) for (const detail of player.handDetails) detail.visible = !farPlayer;
+    playerVisibilitySphere.center.set(player.group.position.x,
+      player.group.position.y + player.visualHeight * 0.5, player.group.position.z);
+    playerVisibilitySphere.radius = Math.max(1, player.visualHeight * 0.62);
+    const onScreen = isLocal || playerFrustum.intersectsSphere(playerVisibilitySphere);
+    const halfRateFrame = farPlayer && (renderedFrameCount & 1) === 1;
+    if (onScreen) {
+      player.animationTravelAccumulator += travel;
+      player.animationDeltaAccumulator += dt;
+    } else {
+      player.animationTravelAccumulator = 0;
+      player.animationDeltaAccumulator = 0;
+    }
+    if (onScreen && !halfRateFrame) {
+      const animationStartedAt = performanceEnabled ? performance.now() : 0;
+      try {
+        updateSnowmanAnimation(player, now, player.animationDeltaAccumulator, player.animationTravelAccumulator);
+      } catch (error) {
+        // A malformed model must not prevent the camera, scene, or other players
+        // from updating. Keep the error visible for diagnosis and skip this rig.
+        reportClientError(`player animation / ${player.variantName || player.id}`, error);
+      } finally {
+        player.animationDeltaAccumulator = 0;
+        player.animationTravelAccumulator = 0;
+        if (performanceEnabled) animatorTimeThisFrame += performance.now() - animationStartedAt;
+      }
     }
     const targetSurface = getArenaSurfaceHeight(player.group.position.x, player.group.position.z);
     player.arenaSurfaceY ??= 0;
@@ -3168,7 +3818,8 @@ function render(now) {
   const snowCenter = local?.group.position || menuAvatarGroup.position;
   const snowShiftX = snowCenter.x - previousSnowCenter.x;
   const snowShiftZ = snowCenter.z - previousSnowCenter.z;
-  previousSnowCenter = { x: snowCenter.x, z: snowCenter.z };
+  previousSnowCenter.x = snowCenter.x;
+  previousSnowCenter.z = snowCenter.z;
   const snowPositions = snowfallGeometry.attributes.position;
   for (let index = 0; index < snowPositions.count; index++) {
     let x = snowPositions.getX(index) + snowShiftX;
@@ -3214,10 +3865,11 @@ function render(now) {
     const nextFov = cameraBaseFov + cameraDashKick * 8;
     if (Math.abs(camera.fov - nextFov) > 0.02) { camera.fov = nextFov; camera.updateProjectionMatrix(); }
     const target = menuAvatarGroup.position;
-    const focus = target.clone().add(new THREE.Vector3(0, 2.2, 0));
-    placeOrbitCamera(focus, dt);
+    menuCameraFocus.set(target.x, target.y + 2.2, target.z);
+    placeOrbitCamera(menuCameraFocus, dt);
   }
   renderStage = 'projectiles and effects';
+  knockoutFx.update(dt, now);
   for (const item of snowballMeshes.values()) {
     if (item.justLaunched) item.justLaunched = false;
     else item.mesh.position.lerp(item.target, 1 - Math.exp(-40 * dt));
@@ -3229,8 +3881,8 @@ function render(now) {
   }
   for (const item of powerUpMeshes.values()) {
     const drop = THREE.MathUtils.clamp((now - item.bornAt) / 650, 0, 1);
-    const near = [...players.values()].some(player => player.id === myId
-      && Math.hypot(player.group.position.x - item.group.position.x, player.group.position.z - item.group.position.z) < 3.2);
+    const near = Boolean(local && Math.hypot(local.group.position.x - item.group.position.x,
+      local.group.position.z - item.group.position.z) < 3.2);
     const remove = item.removingAt ? THREE.MathUtils.clamp((now - item.removingAt) / 420, 0, 1) : 0;
     item.group.position.y = (1 - drop) * 2.8 + Math.sin(now * 0.0028 + item.group.position.x) * (0.06 + (near ? 0.025 : 0));
     const scale = (drop < 1 ? 0.75 + 0.25 * Math.sin(drop * Math.PI / 2) : 1) * (near ? 1.06 + Math.sin(now * 0.009) * 0.06 : 1) * (1 - remove);
@@ -3239,10 +3891,11 @@ function render(now) {
     item.lidPivot.rotation.x = remove * 2.2;
     item.ring.rotation.z += dt * 0.65;
     item.ring.material.opacity = 0.48 + Math.sin(now * 0.004) * 0.16;
-    item.sparkles.forEach((sparkle, index) => {
+    for (let index = 0; index < item.sparkles.length; index++) {
+      const sparkle = item.sparkles[index];
       sparkle.material.opacity = 0.35 + (Math.sin(now * 0.008 + index * 2) + 1) * 0.3;
       sparkle.scale.setScalar(0.7 + (Math.sin(now * 0.01 + index) + 1) * 0.35);
-    });
+    }
     if (item.removingAt && remove >= 1) {
       scene.remove(item.group);
       item.group.traverse(object => { object.geometry?.dispose(); if (Array.isArray(object.material)) object.material.forEach(m => m.dispose()); else object.material?.dispose(); });
@@ -3271,7 +3924,11 @@ function render(now) {
   }
   for (const trail of trailParticles) {
     const age = (now - trail.start) / (trail.lifetime || 320);
-    if (age >= 1) { scene.remove(trail.particle); trailPool.push(trail); trailParticles.delete(trail); continue; }
+    if (age >= 1) {
+      scene.remove(trail.particle);
+      if (trail.isSnowPuff) { activeSnowPuffs = Math.max(0, activeSnowPuffs - 1); trail.isSnowPuff = false; }
+      trailPool.push(trail); trailParticles.delete(trail); continue;
+    }
     trail.material.opacity = (1 - age) * 0.72;
     trail.particle.scale.setScalar(1 - age * 0.55);
   }
@@ -3341,6 +3998,7 @@ function render(now) {
       titleScene?.fail();
     }
   }
+  updatePerformanceHud(now, dt);
   } catch (error) {
     reportClientError(`render loop / ${renderStage}`, error);
     // A HUD/minimap/animation update should not blank the entire game world.
@@ -3353,33 +4011,38 @@ function render(now) {
       }
     }
   } finally {
-    requestAnimationFrame(render);
+    requestRenderFrame();
   }
 }
 
-let renderQuality = prefersMobileRendering() ? 0.56 : 0.76;
 let qualityWindowStart = performance.now();
 let qualityFrameCount = 0;
+let belowFortyDuration = 0;
 function tuneRenderQuality(now) {
   qualityFrameCount++;
   const elapsed = now - qualityWindowStart;
-  if (elapsed < 1800) return;
+  if (elapsed < 1000) return;
   const framesPerSecond = qualityFrameCount * 1000 / elapsed;
-  const min = prefersMobileRendering() ? 0.38 : 0.5;
-  const max = prefersMobileRendering() ? 0.62 : 0.84;
-  const previousQuality = renderQuality;
-  if (framesPerSecond < 28) renderQuality = Math.max(min, renderQuality - 0.04);
-  else if (framesPerSecond > 48) renderQuality = Math.min(max, renderQuality + 0.015);
+  belowFortyDuration = framesPerSecond < 40 ? belowFortyDuration + elapsed : 0;
   qualityWindowStart = now;
   qualityFrameCount = 0;
-  if (Math.abs(previousQuality - renderQuality) >= 0.01) resizeRenderers();
+  if (belowFortyDuration < 3000 || graphicsPreset === 'low') return;
+  const next = graphicsPreset === 'high' ? 'medium' : 'low';
+  belowFortyDuration = 0;
+  setGraphicsPreset(next, true);
 }
 
 function resizeRenderers() {
   const mobile = prefersMobileRendering();
-  renderer.shadowMap.enabled = !mobile;
-  sun.castShadow = !mobile;
-  const qualityBase = graphicsPreset === 'low' ? 0.42 : graphicsPreset === 'high' ? 0.82 : renderQuality;
+  const shadowsEnabled = !mobile && graphicsPreset !== 'low';
+  renderer.shadowMap.enabled = shadowsEnabled;
+  renderer.shadowMap.autoUpdate = false;
+  renderer.shadowMap.needsUpdate = shadowsEnabled;
+  sun.castShadow = shadowsEnabled;
+  const pixelRatio = Math.min(window.devicePixelRatio || 1, graphicsPreset === 'low' ? 1.5 : 2);
+  renderer.setPixelRatio(pixelRatio);
+  previewRenderer.setPixelRatio(pixelRatio);
+  const qualityBase = graphicsPreset === 'low' ? 0.42 : graphicsPreset === 'high' ? 0.82 : 0.62;
   const viewport = root.getBoundingClientRect();
   const viewportWidth = Math.max(1, viewport.width);
   const viewportHeight = Math.max(1, viewport.height);
@@ -3420,6 +4083,20 @@ if (isDevelopmentBuild) {
   window.addEventListener('orientationchange', () => setTimeout(checkHudOverlaps, 120));
 }
 
+if (performanceEnabled) {
+  const togglePerformanceOverlay = () => {
+    performanceOverlayVisible = !performanceOverlayVisible;
+    performanceOverlay.hidden = !performanceOverlayVisible;
+    performanceToggle.setAttribute('aria-expanded', String(performanceOverlayVisible));
+  };
+  performanceToggle.addEventListener('click', togglePerformanceOverlay);
+  window.addEventListener('keydown', event => {
+    if (event.code !== 'F3' || event.repeat) return;
+    event.preventDefault();
+    togglePerformanceOverlay();
+  });
+}
+
 // Report useful startup facts in development without requiring DevTools.
 if (isDevelopmentBuild) {
   requestAnimationFrame(() => {
@@ -3438,7 +4115,7 @@ if (isDevelopmentBuild) {
   });
 }
 
-requestAnimationFrame(render);
+requestRenderFrame();
 window.addEventListener('resize', () => scheduleViewportLayout());
 window.visualViewport?.addEventListener('resize', () => scheduleViewportLayout());
 window.visualViewport?.addEventListener('scroll', () => scheduleViewportLayout());
@@ -3449,6 +4126,11 @@ document.addEventListener('visibilitychange', () => {
     releaseMobileThrow();
   if (mouseCharging) { mouseCharging = false; sendThrow(); }
     resetJoystick();
+    if (pendingRenderFrame) cancelAnimationFrame(pendingRenderFrame);
+    pendingRenderFrame = 0;
+  } else {
+    clock.getDelta();
+    requestRenderFrame();
   }
 });
 new ResizeObserver(resizeRenderers).observe($('#preview-canvas'));

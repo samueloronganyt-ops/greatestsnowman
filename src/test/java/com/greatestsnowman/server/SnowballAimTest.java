@@ -45,7 +45,7 @@ class SnowballAimTest {
         Map<String, Object> thinWall = Map.of("x", 4.0, "z", 0.0, "width", 0.18,
                 "depth", 2.0, "height", 2.5);
         SnowballState wallBall = new SnowballState("owner", 0, 0, 1.4,
-                Math.PI / 2, 0, 0, 20, 0);
+                Math.PI / 2, 0, 0, 60, 0);
         wallBall.advance(0.4);
         assertTrue(wallBall.intersectsWall(thinWall), "the fast ball crosses the thin wall within one server tick");
         wallBall.bounceOff(thinWall, wallBall.getPreviousX(), wallBall.getPreviousZ());

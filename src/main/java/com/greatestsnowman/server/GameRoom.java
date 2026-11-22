@@ -28,6 +28,7 @@ public final class GameRoom {
     private long nextPowerUpAt;
     private int spawnRotation;
     private int pickupSpawnCursor;
+    private long matchStartedAt;
 
     public GameRoom(String code, String hostId, int maxPlayers, int scoreGoal, String mapSize) {
         this.code = code;
@@ -42,6 +43,8 @@ public final class GameRoom {
     public int getMaxPlayers() { return maxPlayers; }
     public String getWinnerId() { return winnerId; }
     public String getStatus() { return status; }
+    public long getMatchStartedAt() { return matchStartedAt; }
+    public boolean isCustomRoom() { return maxPlayers != 8 || scoreGoal != 15 || !"CHRISTMAS".equals(mapSize); }
     public ArenaMap getArena() { return arena; }
     public boolean isEmpty() { return players.isEmpty(); }
     public boolean contains(String playerId) { return players.containsKey(playerId); }
@@ -92,6 +95,7 @@ public final class GameRoom {
         for (int i = 0; i < 5; i++) spawnPowerUp();
         nextPowerUpAt = System.currentTimeMillis() + 6500;
         status = "IN_GAME";
+        matchStartedAt = System.currentTimeMillis();
     }
 
     public void restart() { start(); }
@@ -117,8 +121,13 @@ public final class GameRoom {
     public void throwSnowball(String playerId) {
         PlayerState player = players.get(playerId);
         if (player == null || !"IN_GAME".equals(status)) return;
+        long now = System.currentTimeMillis();
+        boolean triple = player.hasTripleSnowball(now);
         long owned = snowballs.stream().filter(ball -> ball.getOwnerId().equals(playerId)).count();
-        if (owned >= 3) {
+        int volleySize = triple ? 3 : 1;
+        int projectileCap = triple ? PowerUpConfig.MAX_TRIPLE_PROJECTILES_PER_PLAYER
+                : PowerUpConfig.MAX_NORMAL_PROJECTILES_PER_PLAYER;
+        if (owned + volleySize > projectileCap) {
             player.releaseCharge();
             return;
         }
@@ -132,19 +141,34 @@ public final class GameRoom {
         double aimOriginX = player.hasAimInput() ? hand[0] : player.getX();
         double aimOriginY = hand[1];
         double aimOriginZ = player.hasAimInput() ? hand[2] : player.getZ();
-        double targetX = aimOriginX + Math.sin(player.getAimYaw()) * horizontalAim * aimDistance;
-        double targetY = aimOriginY + Math.sin(player.getAimPitch()) * aimDistance;
-        double targetZ = aimOriginZ + Math.cos(player.getAimYaw()) * horizontalAim * aimDistance;
-        AimResolver.Direction direction = AimResolver.resolve(hand[0], hand[1], hand[2],
-                targetX, targetY, targetZ, player.getAimYaw());
-        double[] launch = safeLaunchPosition(hand, direction, 0.36, 0.32);
-        if (launch == null) return;
-        double range = Math.max(0.5, direction.distance() - 0.36);
-        // Charge is wound up before release; the projectile leaves the hand on the release frame.
-        double launchDelay = 0;
-        snowballs.add(new SnowballState(playerId,
-                launch[0], launch[2], launch[1], direction.yaw(), direction.pitch(),
-                chargeSeconds, range, launchDelay));
+        double[] yaws = triple ? TripleSnowball.fanYaws(player.getAimYaw())
+                : new double[] { AimResolver.wrapAngle(player.getAimYaw()) };
+        boolean releaseEventSent = false;
+        int spawned = 0;
+        for (int index = 0; index < yaws.length; index++) {
+            double yaw = yaws[index];
+            double sideCos = Math.cos(yaw);
+            double sideSin = Math.sin(yaw);
+            double shotTargetX = aimOriginX + sideSin * horizontalAim * aimDistance;
+            double shotTargetY = aimOriginY + Math.sin(player.getAimPitch()) * aimDistance;
+            double shotTargetZ = aimOriginZ + sideCos * horizontalAim * aimDistance;
+            AimResolver.Direction direction = AimResolver.resolve(hand[0], hand[1], hand[2],
+                    shotTargetX, shotTargetY, shotTargetZ, yaw);
+            double shotCharge = triple && index > 0 ? 0 : chargeSeconds;
+            double hitRadius = shotCharge >= SnowballState.CRITICAL_CHARGE_SECONDS ? 0.62 : 0.32;
+            double[] launch = safeLaunchPosition(hand, direction, 0.36, hitRadius);
+            if (launch == null) continue;
+            double range = Math.max(0.5, direction.distance() - 0.36);
+            // The center shot keeps the critical charge; side shots stay normal and reduced.
+            double damageMultiplier = triple && !(index == 0 && shotCharge >= SnowballState.CRITICAL_CHARGE_SECONDS)
+                    ? PowerUpConfig.TRIPLE_SNOWBALL_DAMAGE_MULTIPLIER : 1.0;
+            snowballs.add(new SnowballState(playerId,
+                    launch[0], launch[2], launch[1], direction.yaw(), direction.pitch(),
+                    shotCharge, range, 0, damageMultiplier, !releaseEventSent));
+            releaseEventSent = true;
+            spawned++;
+        }
+        if (spawned > 0 && triple) player.consumeTripleSnowballThrow(now);
     }
 
     /** Advance authoritative movement, projectiles, collisions, damage, and respawns. */
@@ -163,6 +187,11 @@ public final class GameRoom {
         Iterator<SnowballState> iterator = snowballs.iterator();
         while (iterator.hasNext()) {
             SnowballState ball = iterator.next();
+            PlayerState projectileOwner = players.get(ball.getOwnerId());
+            if (projectileOwner == null || !projectileOwner.isAlive()) {
+                iterator.remove();
+                continue;
+            }
             if (!ball.isLaunched()) {
                 PlayerState owner = players.get(ball.getOwnerId());
                 if (owner != null && owner.hasAimInput()) {
@@ -209,11 +238,15 @@ public final class GameRoom {
                         if (distance > ball.getBlastRadius() || target.isInvulnerable()) continue;
                         double damage = (target == directHit ? ball.getDamage() : ball.getDamage() * 0.55)
                                 * (attacker == null ? 1.0 : attacker.getDamageMultiplier());
-                        if (target.takeDamage(damage) && attacker != null) attacker.addScore();
+                        if (target.takeDamage(damage)) {
+                            if (attacker != null) attacker.addScore();
+                            addKnockoutEvent(target, attacker, ball);
+                        }
                     }
                 } else if (directHit.takeDamage(ball.getDamage()
-                        * (attacker == null ? 1.0 : attacker.getDamageMultiplier())) && attacker != null) {
-                    attacker.addScore();
+                        * (attacker == null ? 1.0 : attacker.getDamageMultiplier()))) {
+                    if (attacker != null) attacker.addScore();
+                    addKnockoutEvent(directHit, attacker, ball);
                 }
                 addEffect(ball.isCritical() ? "criticalHit" : "snowballHit",
                         directHit.getX(), directHit.getZ(), ball.isCritical() ? ball.getBlastRadius() : 0.8,
@@ -263,7 +296,7 @@ public final class GameRoom {
     }
 
     private void spawnPowerUp() {
-        String[] types = {"SPEED", "STRONG", "SHIELD", "HEAL", "EXTRA_LIFE"};
+        String[] types = {"SPEED", "STRONG", "SHIELD", "HEAL", "TRIPLE_SNOWBALL"};
         List<MapDefinition.PickupSpawn> spawns = arena.getPickupSpawns();
         for (int attempt = 0; attempt < spawns.size(); attempt++) {
             MapDefinition.PickupSpawn spawn = spawns.get(pickupSpawnCursor++ % spawns.size());
@@ -330,6 +363,24 @@ public final class GameRoom {
 
     private void addEvent(String type, String playerId, double x, double z) {
         addEffect(type, x, z, 0, playerId);
+    }
+
+    private void addKnockoutEvent(PlayerState victim, PlayerState killer, SnowballState ball) {
+        double hitX = ball.getX() - ball.getPreviousX();
+        double hitZ = ball.getZ() - ball.getPreviousZ();
+        double length = Math.hypot(hitX, hitZ);
+        if (length < 1e-8) { hitX = 0; hitZ = 1; length = 1; }
+        Map<String, Object> event = new LinkedHashMap<>();
+        event.put("id", java.util.UUID.randomUUID().toString());
+        event.put("type", "knockout");
+        event.put("x", victim.getX());
+        event.put("z", victim.getZ());
+        event.put("createdAt", System.currentTimeMillis());
+        event.put("victimId", victim.getId());
+        event.put("killerId", killer == null ? null : killer.getId());
+        event.put("hitDir", Map.of("x", hitX / length, "z", hitZ / length));
+        event.put("critical", ball.isCritical());
+        effects.add(event);
     }
 
     public Map<String, Object> snapshot(boolean includeArena) {

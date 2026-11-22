@@ -2,6 +2,7 @@ package com.greatestsnowman.account;
 
 import io.javalin.config.JavalinConfig;
 import io.javalin.http.Context;
+import com.greatestsnowman.server.BotDifficulty;
 
 import java.util.Map;
 
@@ -12,6 +13,7 @@ public final class AccountRoutes {
     public AccountRoutes(AccountManager accounts) { this.accounts = accounts; }
 
     public void register(JavalinConfig config) {
+        config.routes.get("/api/bots/levels", context -> context.json(BotDifficulty.loadDefault().snapshot()));
         config.routes.post("/api/accounts/register", context -> respond(context, () -> {
             AccountRequest request = context.bodyAsClass(AccountRequest.class);
             context.status(201).json(accounts.register(request.username(), request.password()));

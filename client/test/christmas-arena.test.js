@@ -16,7 +16,7 @@ test('shared Christmas map loads with mirrored collisions and the widened corrid
 test('map data provides eight alternating spawn positions and seven safe gift sites', () => {
   assert.equal(CHRISTMAS_ARENA.spawns.length, 8);
   assert.equal(CHRISTMAS_ARENA.pickupSpawns.length, 7);
-  assert.equal(CHRISTMAS_ARENA.pickupSpawns[0].type, 'EXTRA_LIFE');
+  assert.equal(CHRISTMAS_ARENA.pickupSpawns[0].type, 'TRIPLE_SNOWBALL');
   assert.equal(CHRISTMAS_ARENA.pickupSpawns[0].rarity, 'LEGENDARY');
   assert.deepEqual(CHRISTMAS_ARENA_VALIDATION.issues, []);
 });

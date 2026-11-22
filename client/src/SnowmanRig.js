@@ -1,6 +1,22 @@
 import * as THREE from 'three';
 import { getVariantConfig } from './SnowmanConfig.js';
 
+const geometryCache = new Map();
+const snowMaterial = new THREE.MeshStandardMaterial({ color: '#fffdf5', roughness: 0.9, flatShading: true });
+const bootMaterial = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.82, flatShading: true });
+const twigMaterial = new THREE.MeshStandardMaterial({ color: '#6b513e', roughness: 0.9, flatShading: true });
+for (const material of [snowMaterial, bootMaterial, twigMaterial]) material.userData.sharedSnowman = true;
+
+function sharedGeometry(key, create) {
+  let geometry = geometryCache.get(key);
+  if (!geometry) {
+    geometry = create();
+    geometry.userData.sharedSnowman = true;
+    geometryCache.set(key, geometry);
+  }
+  return geometry;
+}
+
 /** Hierarchical pivot rig; accessories in main.js attach to the named joints. */
 export class SnowmanRig {
   constructor(variantName = 'classic', configuredVariant = null) {
@@ -14,8 +30,7 @@ export class SnowmanRig {
     this.group.add(this.poseRoot);
     const v = this.variantConfig;
     this.poseRoot.scale.y = v.visualScaleY || 1;
-    const snow = new THREE.MeshStandardMaterial({ color: '#fffdf5', roughness: 0.9, flatShading: true });
-    this.ownedMaterials.add(snow);
+    const snow = snowMaterial;
 
     this.hips = new THREE.Group();
     this.hips.position.y = v.baseRadius;
@@ -37,23 +52,28 @@ export class SnowmanRig {
     this.neck.add(this.headPivot);
     this.headBall = this.#ball(snow, v.headRadius);
     this.headPivot.add(this.headBall);
+    this.lowDetail = false;
+    this.lodMeshes = [this.baseBall, this.torsoBall, this.headBall].map(mesh => {
+      const radius = mesh.geometry.parameters.radius;
+      return { mesh, near: mesh.geometry,
+        far: sharedGeometry(`ball-far:${radius}`, () => new THREE.SphereGeometry(radius, 10, 8)) };
+    });
 
     this.legs = [];
     for (const side of [-1, 1]) {
       const footPivot = new THREE.Group();
       footPivot.position.set(side * v.baseRadius * 0.43, -v.baseRadius * 0.82, v.baseRadius * 0.12);
       this.hips.add(footPivot);
-      const foot = new THREE.Mesh(this.#geometry(new THREE.SphereGeometry(v.footSize, 8, 6)), snow);
-      foot.scale.set(1.25, 0.68, 1.55);
+      const foot = new THREE.Mesh(sharedGeometry(`boot:${v.footSize}`, () => new THREE.SphereGeometry(v.footSize, 16, 12)), bootMaterial);
+      foot.scale.set(1.55, 0.82, 1.7);
       foot.position.z = 0.06;
       foot.castShadow = true;
       footPivot.add(foot);
-      this.legs.push({ pivot: footPivot, side, restY: footPivot.position.y, restZ: footPivot.position.z });
+      this.legs.push({ pivot: footPivot, foot, side, restY: footPivot.position.y, restZ: footPivot.position.z });
     }
 
     this.arms = [];
-    const twigMaterial = new THREE.MeshStandardMaterial({ color: '#6b513e', roughness: 0.9, flatShading: true });
-    this.ownedMaterials.add(twigMaterial);
+    this.handDetails = [];
     for (const side of [-1, 1]) {
       const shoulder = new THREE.Group();
       shoulder.position.set(side * v.torsoRadius * 0.91, v.torsoRadius * 0.22, 0.02);
@@ -87,6 +107,7 @@ export class SnowmanRig {
       twig.position.set(side * 0.025, -0.025, 0);
       twig.rotation.z = -side * 0.18;
       hand.add(twig);
+      this.handDetails.push(twig);
       this.arms.push({ mesh: shoulder, elbow, hand, side, rest: side * v.armRestAngle, restX: 0 });
     }
   }
@@ -94,21 +115,36 @@ export class SnowmanRig {
   #ball(material, radius) {
     // More facets keep the silhouette clean at close range while flat shading
     // preserves the intentionally low-poly snowman style.
-    const mesh = new THREE.Mesh(this.#geometry(new THREE.SphereGeometry(radius, 18, 14)), material);
+    const mesh = new THREE.Mesh(sharedGeometry(`ball:${radius}`, () => new THREE.SphereGeometry(radius, 16, 12)), material);
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     return mesh;
   }
 
   #stick(material, length, radius) {
-    const mesh = new THREE.Mesh(this.#geometry(new THREE.CylinderGeometry(radius * 0.82, radius, length, 5)), material);
+    const mesh = new THREE.Mesh(sharedGeometry(`stick:${length}:${radius}`, () => new THREE.CylinderGeometry(radius * 0.82, radius, length, 5)), material);
     mesh.castShadow = true;
     return mesh;
   }
 
   #geometry(geometry) {
+    const key = `${geometry.type}:${JSON.stringify(geometry.parameters)}`;
+    const existing = geometryCache.get(key);
+    if (existing) {
+      geometry.dispose();
+      return existing;
+    }
+    geometry.userData.sharedSnowman = true;
+    geometryCache.set(key, geometry);
     this.ownedGeometries.add(geometry);
     return geometry;
+  }
+
+  /** Swap only the large snow balls to cached 10x8 spheres for distant players. */
+  setDetailLevel(lowDetail) {
+    if (this.lowDetail === lowDetail) return;
+    this.lowDetail = lowDetail;
+    for (const entry of this.lodMeshes) entry.mesh.geometry = lowDetail ? entry.far : entry.near;
   }
 
   /** Dispose rig resources no longer reachable after an accessory/skin swap. */
@@ -121,8 +157,8 @@ export class SnowmanRig {
         for (const material of Array.isArray(object.material) ? object.material : [object.material]) liveMaterials.add(material);
       }
     });
-    for (const geometry of this.ownedGeometries) if (!liveGeometries.has(geometry)) geometry.dispose();
-    for (const material of this.ownedMaterials) if (!liveMaterials.has(material)) material.dispose();
+    for (const geometry of this.ownedGeometries) if (!liveGeometries.has(geometry) && !geometry.userData.sharedSnowman) geometry.dispose();
+    for (const material of this.ownedMaterials) if (!liveMaterials.has(material) && !material.userData.sharedSnowman) material.dispose();
   }
 
   /** Lightweight anchor check used by development diagnostics and rig tests. */

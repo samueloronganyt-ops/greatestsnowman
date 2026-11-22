@@ -76,19 +76,7 @@ export class TitleSceneRenderer {
 
       this.addSnowMound();
 
-      this.model = this.createSnowman();
-      this.group = this.model.group;
-      this.hatInHand = false;
-      this.group.position.y = 0.05;
-      for (const arm of this.model.arms) {
-        arm.mesh.rotation.z = arm.rest + arm.side * CONFIG.welcomeArmRaise;
-        arm.elbow.rotation.z = -arm.side * 0.14;
-      }
-      this.eyeRestPositions = this.model.eyes?.map(eye => eye.position.clone()) || [];
-      this.glintRestPositions = this.model.eyeGlints?.map(eye => eye.position.clone()) || [];
-      this.hipsRestPosition = this.model.hips.position.clone();
-      this.hatRest = { position: this.model.hatPivot.position.clone(), rotation: this.model.hatPivot.rotation.clone() };
-      this.scene.add(this.group);
+      this.installSnowman(this.createSnowman());
       this.animator = new SnowmanAnimator();
       this.addSparkles();
       this.addJuggleBall();
@@ -97,6 +85,35 @@ export class TitleSceneRenderer {
       if (this.pointerScreen) this.updatePointerAim();
     } catch (error) {
       console.warn('[Snowman title] WebGL preview unavailable; using the static artwork.', error);
+      this.fail();
+    }
+  }
+
+  installSnowman(model) {
+    this.model = model;
+    this.group = model.group;
+    this.hatInHand = false;
+    this.group.position.y = 0.05;
+    for (const arm of model.arms) {
+      arm.mesh.rotation.z = arm.rest + arm.side * CONFIG.welcomeArmRaise;
+      arm.elbow.rotation.z = -arm.side * 0.14;
+    }
+    this.eyeRestPositions = model.eyes?.map(eye => eye.position.clone()) || [];
+    this.glintRestPositions = model.eyeGlints?.map(eye => eye.position.clone()) || [];
+    this.hipsRestPosition = model.hips.position.clone();
+    this.hatRest = { position: model.hatPivot.position.clone(), rotation: model.hatPivot.rotation.clone() };
+    this.scene.add(this.group);
+  }
+
+  setAppearance(color, look) {
+    if (!this.scene || !this.model || this.failed) return;
+    try {
+      this.scene.remove(this.group);
+      this.disposeSnowman(this.model);
+      this.installSnowman(this.createSnowman(color, look));
+      this.resize();
+    } catch (error) {
+      console.error('[Snowman title] Could not update saved appearance.', error);
       this.fail();
     }
   }

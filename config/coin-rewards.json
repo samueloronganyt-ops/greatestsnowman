@@ -1,0 +1,12 @@
+{
+  "kill": 5,
+  "matchWin": 50,
+  "participation": 10,
+  "firstWinOfDay": 25,
+  "repeatVictimWindowSeconds": 20,
+  "minimumMatchSeconds": 60,
+  "customMatchThresholdPerHour": 10,
+  "customRewardMultiplier": 0.5,
+  "botRewardMultiplier": 1.0,
+  "botKillMultiplier": 0.5
+}

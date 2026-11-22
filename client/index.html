@@ -11,6 +11,21 @@
   <title>The Greatest Snowman: Battle in the Snow</title>
 </head>
 <body>
+  <svg class="ui-icon-sprite" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="ui-snowcap" viewBox="0 0 120 24"><path d="M2 18c10-8 13 1 22-5 8-7 15 3 24-2 8-6 15 4 24-1 10-5 15 4 24 0 9-4 15 3 22 1v13H2z" fill="currentColor"/><path d="M3 18c10-8 13 1 21-5 9-7 15 3 24-2 8-6 15 4 24-1 10-5 15 4 24 0 9-4 15 3 21 1" fill="none" stroke="#cfe3f5" stroke-width="2"/></symbol>
+    <symbol id="ui-holly" viewBox="0 0 48 40"><path d="M21 24C8 25 5 17 7 7c8 0 15 3 16 15C27 10 35 5 43 8c0 10-5 17-19 18" fill="#2f7d3a" stroke="#1f5a2a" stroke-width="2"/><circle cx="17" cy="31" r="5" fill="#c8252c"/><circle cx="28" cy="33" r="5" fill="#c8252c"/><circle cx="25" cy="25" r="5" fill="#8f1a20"/></symbol>
+    <symbol id="ui-snowflake" viewBox="0 0 32 32"><path d="M16 2v28M4 9l24 14M4 23 28 9M12 5l4 4 4-4M12 27l4-4 4 4M5 13l6-1-1-6M27 19l-6 1 1 6M5 19l6 1-1 6M27 13l-6-1 1-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="ui-gift" viewBox="0 0 32 32"><path d="M4 13h24v16H4zM2 9h28v6H2zM16 9c-8 0-10-7-5-7 4 0 5 7 5 7Zm0 0c0-7 6-10 8-6 2 4-4 6-8 6Z" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round"/></symbol>
+    <symbol id="ui-coin" viewBox="0 0 32 32"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="3"/><path d="M20 10c-1-2-8-2-8 2 0 5 9 2 9 7s-8 6-10 2m5-15v20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="ui-heart" viewBox="0 0 32 32"><path d="M16 28 4 16C-2 7 9 1 16 9 23 1 34 7 28 16Z" fill="currentColor"/></symbol>
+    <symbol id="ui-gear" viewBox="0 0 32 32"><path d="m13 2 6 0 1 4 3 1 4-2 3 5-3 3v4l3 3-3 5-4-2-3 1-1 4h-6l-1-4-3-1-4 2-3-5 3-3v-4l-3-3 3-5 4 2 3-1z" fill="none" stroke="currentColor" stroke-width="2.5"/><circle cx="16" cy="16" r="4" fill="none" stroke="currentColor" stroke-width="2.5"/></symbol>
+    <symbol id="ui-fullscreen" viewBox="0 0 32 32"><path d="M4 12V4h8M20 4h8v8M28 20v8h-8M12 28H4v-8" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></symbol>
+    <symbol id="ui-pause" viewBox="0 0 32 32"><path d="M10 6h4v20h-4zM19 6h4v20h-4z" fill="currentColor"/></symbol>
+    <symbol id="ui-sound" viewBox="0 0 32 32"><path d="M4 12h6l8-7v22l-8-7H4zM22 12c3 2 3 6 0 8m3-12c6 5 6 11 0 16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="ui-back" viewBox="0 0 32 32"><path d="M18 5 7 16l11 11M8 16h18" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="ui-lock" viewBox="0 0 32 32"><rect x="5" y="13" width="22" height="16" rx="3" fill="none" stroke="currentColor" stroke-width="2.5"/><path d="M10 13V9a6 6 0 0 1 12 0v4" fill="none" stroke="currentColor" stroke-width="2.5"/></symbol>
+    <symbol id="ui-crown" viewBox="0 0 32 32"><path d="m3 9 7 6 6-11 6 11 7-6-3 17H6z" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round"/></symbol>
+  </svg>
   <div id="game"></div>
   <main id="title-screen" class="title-screen" aria-label="The Greatest Snowman title screen">
     <img class="title-backdrop" src="/assets/title/bg.jpg" alt="" aria-hidden="true" />
@@ -35,6 +50,11 @@
     </div>
   </main>
   <div id="rendering-error" class="rendering-error" hidden role="alert" aria-live="assertive"></div>
+  <div class="performance-tools" id="performance-tools" hidden>
+    <button id="performance-toggle" type="button" aria-expanded="false">FPS</button>
+    <output id="performance-overlay" hidden aria-live="off"></output>
+  </div>
+  <div id="quality-toast" class="quality-toast" hidden role="status" aria-live="polite"></div>
   <div id="touch-controls" class="mobile-controls" hidden aria-label="Touch game controls">
     <div id="mobile-joystick" class="mobile-joystick" role="application" aria-label="Movement joystick">
       <span class="joystick-ring"></span><span id="joystick-stick" class="joystick-stick"></span>
@@ -72,6 +92,7 @@
       <div id="powerup-status" class="powerup-status" aria-label="Active gifts"></div>
       <div id="match-scores" class="match-scores"></div>
     </section>
+    <div id="hud-coin-chip" class="coin-chip hud-coin-chip" hidden aria-label="Snowman Coins"><span class="coin-head">☃</span><span><b id="hud-coin-balance">0</b> COINS <small id="hud-coin-pending"></small></span></div>
     <div id="room-corner" class="room-corner collapsed">
       <button id="room-corner-toggle" type="button" aria-expanded="false" aria-label="Room and player list"><span id="room-corner-label">ROOM</span><span id="room-code-mini">-----</span></button>
       <div id="roster" class="roster"></div>
@@ -119,18 +140,41 @@
   <aside class="account-panel" hidden>
     <button id="menu-fullscreen" class="menu-fullscreen" type="button" aria-label="Toggle fullscreen">⛶ FULLSCREEN</button>
     <div class="account-title">PLAYER ACCOUNT</div>
-    <p id="account-message" class="account-message">Register or log in to save your profile.</p>
-    <div id="auth-view">
-      <form id="account-form">
+    <div id="auth-view" class="ui-sign holly">
+      <svg class="ui-holly-decoration" aria-hidden="true"><use href="#ui-holly"/></svg>
+      <div class="ui-tabs" role="tablist" aria-label="Account type"><button id="login-tab" class="is-active" type="button" role="tab" aria-selected="true">LOG IN</button><button id="register-tab" type="button" role="tab" aria-selected="false">CREATE ACCOUNT</button></div>
+      <p id="account-message" class="account-message">Register or log in to save your profile.</p>
+      <div class="ui-parchment account-parchment">
+      <form id="account-form" novalidate>
         <label>USERNAME<input id="account-username" autocomplete="username" maxlength="18" required /></label>
-        <label>PASSWORD<input id="account-password" type="password" autocomplete="current-password" required /></label>
-        <div class="account-actions"><button id="account-submit" type="submit">LOG IN</button><button id="account-mode" type="button">CREATE ACCOUNT</button></div>
+        <label class="password-field">PASSWORD<span class="password-input-row"><input id="account-password" type="password" autocomplete="current-password" required /><button id="password-visibility" class="password-toggle" type="button" aria-label="Show password" aria-pressed="false">SHOW</button></span></label>
+        <div id="account-error" class="ui-error" aria-live="polite" hidden></div>
+        <button id="account-submit" class="ui-button ui-primary" type="submit">LOG IN</button>
+        <button id="account-mode" class="visually-hidden" type="button">CREATE ACCOUNT</button>
       </form>
       <details class="how-to-play"><summary>HOW TO PLAY</summary><div class="how-to-play-content"><p><b>PC</b> — Move: WASD / arrow keys. Look: drag the arena. Aim: hold right mouse or press Q. Throw: hold/release Space or left mouse. Crouch: C or Ctrl (hold by default; change to toggle in Pause settings). Dash: Shift. Pause: Esc.</p><p><b>Mobile</b> — Move: left joystick. Look: drag the open arena. Aim: AIM. Throw: hold/release SNOWBALL. Crouch and Dash: use their buttons. Pause: pause button. Use the minimap and collect gifts for temporary power-ups.</p></div></details>
+      </div>
+      <div class="account-foot"><button id="login-back" class="ui-button ui-wood" type="button"><svg><use href="#ui-back"/></svg> BACK</button><span>WELCOME TO THE SNOWY VILLAGE</span></div>
     </div>
-    <div id="profile-view" hidden>
+    <div id="profile-view" class="ui-sign holly" hidden>
+      <svg class="ui-holly-decoration" aria-hidden="true"><use href="#ui-holly"/></svg>
+      <div id="main-menu-view" class="main-menu-view">
+        <div id="menu-coin-chip" class="coin-chip"><span class="coin-head">☃</span><span><b id="menu-coin-balance">0</b> SNOWMAN COINS</span></div>
+        <div class="main-menu-heading">WELCOME BACK, <b id="menu-player-name">SNOWMAN</b></div>
+        <div class="main-menu-actions">
+          <button id="menu-play" class="ui-button ui-primary" type="button">PLAY</button>
+          <button id="menu-profile" class="ui-button ui-secondary" type="button">PROFILE</button>
+          <button class="ui-button ui-disabled" type="button" disabled><svg><use href="#ui-lock"/></svg> SHOP <small>COMING SOON</small></button>
+        </div>
+        <div class="menu-utility-row"><button id="menu-how-to" class="menu-settings-button" type="button">HOW TO PLAY</button><button id="menu-settings" class="menu-settings-button" type="button">SETTINGS</button></div>
+        <button id="menu-logout" class="menu-logout" type="button">LOG OUT</button>
+      </div>
+      <section id="menu-how-to-view" class="menu-subview" hidden><header><button class="ui-back-link" data-menu-back type="button">← BACK</button><h2>HOW TO PLAY</h2></header><div class="menu-subview-body ui-parchment howto-lists"><h3>PC</h3><p><kbd>W A S D</kbd> Move</p><p><kbd>Mouse drag</kbd> Look around</p><p><kbd>Right mouse</kbd> or <kbd>Q</kbd> Aim · <kbd>Space</kbd> Hold/release to throw</p><p><kbd>C / Ctrl</kbd> Crouch · <kbd>Shift</kbd> Dash</p><h3>Mobile</h3><p><kbd>Joystick</kbd> Move · drag open arena to look</p><p><kbd>AIM</kbd> Aim · <kbd>SNOWBALL</kbd> Hold/release to throw</p><p><kbd>CROUCH</kbd> and <kbd>DASH</kbd> use their buttons</p></div></section>
+      <section id="menu-settings-view" class="menu-subview" hidden><header><button class="ui-back-link" data-menu-back type="button">← BACK</button><h2>SETTINGS</h2></header><div class="menu-subview-body ui-parchment settings-rows"><label class="settings-row">Sound <button id="menu-mute-audio" type="button" aria-pressed="false">SOUND: ON</button></label><label class="settings-row">Volume <input id="menu-volume" type="range" min="0" max="100" value="70"></label><label class="settings-row">Fullscreen <button id="settings-fullscreen" type="button">TOGGLE FULLSCREEN</button></label><div class="settings-row">Graphics <div class="graphics-tabs"><button data-quality="low">LOW</button><button data-quality="medium">MEDIUM</button><button data-quality="high">HIGH</button></div></div><label class="settings-row">Invert X <input id="settings-invert-x" type="checkbox"></label><label class="settings-row">Invert Y <input id="settings-invert-y" type="checkbox"></label><label class="settings-row">Look sensitivity <input id="menu-sensitivity" type="range" min="30" max="150" value="100"></label><label class="settings-row">Crosshair color <input id="settings-crosshair-color" type="color" value="#f8fcff"></label><label class="settings-row touch-settings" hidden>Customize Controls <button id="settings-customize-controls" type="button">CUSTOMIZE</button></label></div></section>
       <div id="room-menu-view">
+        <button id="menu-back" class="ui-back-link" type="button"><svg><use href="#ui-back"/></svg> MAIN MENU</button>
         <div id="profile-stats" class="profile-stats"></div>
+        <div class="coin-ledger-title">RECENT COIN HISTORY</div><div id="coin-ledger" class="coin-ledger"></div>
         <form id="profile-form" class="profile-form">
           <label>USERNAME<input id="profile-username" maxlength="18" /></label>
           <label>CURRENT PASSWORD<input id="current-password" type="password" autocomplete="current-password" /></label>
@@ -149,31 +193,53 @@
           <label>ROOM CODE<input id="room-code-input" maxlength="5" autocomplete="off" /></label>
           <button id="join-room" type="button">JOIN ROOM</button>
         </div>
+        <section id="practice-bot-card" class="practice-bot-card" aria-label="Play against bots">
+          <div class="section-title">PRACTICE VS BOTS</div>
+          <label>CHALLENGE LEVEL<select id="practice-bot-level"></select></label>
+          <div id="practice-bot-info" class="practice-bot-info">Loading bot levels…</div>
+          <button id="play-vs-bots" type="button">PLAY VS BOTS</button>
+        </section>
         <div class="account-actions"><button id="logout" type="button">LOG OUT</button><button id="delete-account" class="danger" type="button">DELETE ACCOUNT</button></div>
       </div>
       <div id="lobby-view" hidden>
         <div id="lobby-content">
-        <div class="room-heading"><span>ROOM</span><strong id="room-code-label">-----</strong><button id="copy-code" type="button">COPY</button></div>
-        <div id="room-settings-label" class="room-meta"></div>
-        <div id="player-list" class="player-list"></div>
-        <div class="lobby-actions"><button id="ready-toggle" type="button">READY</button><button id="start-match" type="button" disabled>START MATCH</button></div>
-        <button id="leave-room" class="secondary-button" type="button">LEAVE ROOM</button>
-        <div class="section-title preview-title">YOUR SNOWMAN</div>
-        <div class="preview-frame"><canvas id="preview-canvas"></canvas></div>
-        <form id="look-form" class="look-form">
-          <label>HAT<select id="look-hat"><option value="top-hat">Top hat</option><option value="beanie">Beanie</option><option value="crown">Crown</option><option value="none">None</option></select></label>
-          <label>SCARF<select id="look-scarf"><option value="classic">Classic</option><option value="striped">Striped</option><option value="bowtie">Bow tie</option><option value="none">None</option></select></label>
-          <label>NOSE<select id="look-nose"><option value="carrot">Carrot</option><option value="button">Button</option><option value="golden">Golden carrot</option></select></label>
-          <label>ARMS<select id="look-arms"><option value="twigs">Twigs</option><option value="candy-canes">Candy canes</option><option value="none">None</option></select></label>
-          <label>BODY<select id="look-body"><option value="classic">Classic</option><option value="wide">Wide</option><option value="tall">Tall</option></select></label>
-          <label>COLOR<input id="look-color" type="color" value="#69a9e8" /></label>
-        </form>
-        <div id="look-stats" class="look-stats"></div>
+          <button id="lobby-back" class="lobby-back" type="button"><svg aria-hidden="true"><use href="#ui-back"/></svg> BACK</button>
+          <section id="lobby-preview-stage" class="lobby-preview-stage" aria-label="Snowman preview">
+            <div class="preview-frame"><canvas id="preview-canvas"></canvas></div>
+            <span class="preview-caption">YOUR SNOWMAN</span>
+          </section>
+          <div id="lobby-main-panel" class="lobby-main-panel">
+            <div id="lobby-title-banner" class="lobby-title-banner"><svg aria-hidden="true"><use href="#ui-snowflake"/></svg> SNOWMAN LOBBY <svg aria-hidden="true"><use href="#ui-snowflake"/></svg></div>
+            <header class="room-heading"><span>ROOM CODE</span><strong id="room-code-label">-----</strong><button id="copy-code" type="button">COPY</button><span id="lobby-player-count" class="lobby-player-count">0 / 8</span><button id="lobby-fullscreen" class="lobby-fullscreen" type="button" aria-label="Toggle fullscreen"><svg aria-hidden="true"><use href="#ui-fullscreen"/></svg></button></header>
+            <nav class="lobby-tabs" aria-label="Lobby sections"><button id="lobby-room-tab" class="active" type="button">ROOM</button><button id="lobby-snowman-tab" type="button">SNOWMAN</button></nav>
+            <div id="lobby-body" class="lobby-body">
+              <section id="lobby-room-pane" class="lobby-pane">
+                <div class="lobby-section-heading">ROOM SETTINGS</div>
+                <div id="room-settings-label" class="room-meta"></div>
+                <div id="lobby-bot-controls" class="lobby-bot-controls" hidden><label>BOT LEVEL<select id="lobby-bot-level"></select></label><button id="lobby-add-bots" type="button">ADD BOTS</button><span id="lobby-bot-message" aria-live="polite"></span></div>
+                <p id="lobby-waiting-host" class="lobby-waiting-host" hidden>Waiting for the host to start...</p>
+                <div id="player-list" class="player-list" aria-label="Players"></div>
+              </section>
+              <section id="lobby-snowman-pane" class="lobby-pane" hidden>
+                <form id="look-form" class="look-form">
+                  <label>HAT<select id="look-hat"><option value="top-hat">Top hat</option><option value="beanie">Beanie</option><option value="crown">Crown</option><option value="none">None</option></select></label>
+                  <label>SCARF<select id="look-scarf"><option value="classic">Classic</option><option value="striped">Striped</option><option value="bowtie">Bow tie</option><option value="none">None</option></select></label>
+                  <label>NOSE<select id="look-nose"><option value="carrot">Carrot</option><option value="button">Button</option><option value="golden">Golden carrot</option></select></label>
+                  <label>ARMS<select id="look-arms"><option value="twigs">Twigs</option><option value="candy-canes">Candy canes</option><option value="none">None</option></select></label>
+                  <label>BODY<select id="look-body"><option value="classic">Classic</option><option value="wide">Wide</option><option value="tall">Tall</option></select></label>
+                  <label>COLOR<input id="look-color" type="color" value="#69a9e8" /></label>
+                </form>
+                <div id="look-stats" class="look-stats"></div>
+              </section>
+            </div>
+            <footer class="lobby-footer"><button id="ready-toggle" type="button">READY</button><button id="start-match" type="button" disabled>START</button><button id="leave-room" class="secondary-button" type="button">LEAVE</button></footer>
+          </div>
         </div>
         <section id="results-view" class="results-view" hidden aria-live="assertive">
           <div class="results-kicker">MATCH COMPLETE</div>
           <h2 id="results-winner">Snowy victory!</h2>
           <p id="results-summary"></p>
+          <p id="results-coins" class="results-coins"></p>
           <div id="results-scoreboard" class="results-scoreboard"></div>
           <div class="results-actions"><button id="restart-match" type="button">PLAY AGAIN</button><button id="back-to-lobby" class="secondary-button" type="button">BACK TO LOBBY</button></div>
           <p id="results-host-note" class="results-host-note"></p>
@@ -201,6 +267,10 @@
       <p>Keep warm, and come back for another snowball fight.</p>
       <button id="play-again" type="button">PLAY AGAIN</button>
     </div>
+  </section>
+  <section id="style-guide" class="style-guide" hidden aria-labelledby="style-guide-title">
+    <header><h1 id="style-guide-title">Wood, Holly &amp; Snow UI</h1><p>Reusable components and states · desktop and 360px preview</p></header>
+    <div class="style-guide-layout"><div class="style-guide-samples"><h2>Panels &amp; controls</h2><div class="ui-panel ui-plank">Plank panel <span class="ui-nail"></span><span class="ui-badge">READY</span></div><div class="ui-panel ui-parchment">Parchment panel · readable body text</div><div class="ui-tabs"><button class="is-active">ACTIVE TAB</button><button>INACTIVE TAB</button></div><div class="style-guide-buttons"><button class="ui-button ui-primary">PRIMARY</button><button class="ui-button ui-secondary">SECONDARY</button><button class="ui-button ui-wood">NEUTRAL</button><button class="ui-button ui-danger">DANGER</button><button class="ui-button ui-disabled" disabled><svg><use href="#ui-lock"/></svg> DISABLED</button></div><label class="ui-field">USERNAME<input value="snowman" /></label><label class="ui-field">ERROR<input class="has-error" value="bad entry" /><small class="ui-error">Please check this value.</small></label><div class="style-guide-buttons"><button class="ui-icon-button" aria-label="Sound"><svg><use href="#ui-sound"/></svg></button><span class="coin-chip"><span class="coin-head">☃</span><span><b>120</b> COINS</span></span><span class="ui-badge">LEVEL 4</span><label class="ui-toggle"><input type="checkbox" checked /> ON</label><input class="ui-slider" type="range" value="60" /><label><input class="ui-check" type="checkbox" checked /> Check</label></div><progress class="ui-progress" value="72" max="100"></progress><div class="ui-toast">Gift collected!</div><div class="ui-tooltip">Tooltip · keyboard focus ready</div><div class="ui-modal-sample">Confirmation sign <button class="ui-button ui-primary">OK</button></div><div class="ui-spinner" aria-label="Loading"></div></div><div class="style-guide-phone-wrap"><h2>360px mobile preview</h2><div class="style-guide-phone"><div class="ui-panel ui-sign"><div class="ui-tabs"><button class="is-active">LOG IN</button><button>CREATE ACCOUNT</button></div><div class="ui-parchment"><label class="ui-field">USERNAME<input placeholder="Your name" /></label><label class="ui-field">PASSWORD<input placeholder="At least 8 characters" /></label><button class="ui-button ui-primary">LOG IN</button><details class="ui-scroll"><summary>HOW TO PLAY</summary><p>WASD / joystick to move. Drag to look. Throw snowballs!</p></details></div><button class="ui-button ui-secondary">PROFILE</button></div></div></div></div>
   </section>
   <script type="module" src="/src/main.js"></script>
 </body>
