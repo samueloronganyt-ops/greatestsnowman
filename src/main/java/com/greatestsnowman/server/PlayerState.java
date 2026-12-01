@@ -191,6 +191,8 @@ public final class PlayerState {
         this.z = z;
     }
 
+    public synchronized double[] getSpawn() { return new double[]{spawnX, spawnZ}; }
+
     /** Store bounded client intent; the server remains responsible for all motion. */
     public synchronized void setInput(double moveX, double moveZ, double yaw) {
         setInput(moveX, moveZ, yaw, false, false);

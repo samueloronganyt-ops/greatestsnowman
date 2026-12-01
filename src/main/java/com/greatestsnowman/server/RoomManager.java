@@ -113,6 +113,7 @@ public final class RoomManager {
                 case "addBots" -> addBots(playerId, message);
                 case "joinRoom" -> joinRoom(playerId, message.path("roomCode").asText());
                 case "ready" -> markReady(playerId, message.path("ready").asBoolean());
+                case "updateSettings" -> updateRoomSettings(playerId, message);
                 case "start" -> startRoom(playerId);
                 case "restart" -> restartRoom(playerId);
                 case "backToLobby" -> backToLobby(playerId);
@@ -264,6 +265,22 @@ public final class RoomManager {
             return;
         }
         room.setReady(playerId, ready);
+        broadcast(room);
+    }
+
+    private void updateRoomSettings(String playerId, JsonNode message) {
+        GameRoom room = roomFor(playerId);
+        if (room == null || !room.isHost(playerId) || !"LOBBY".equals(room.getStatus())) {
+            System.err.printf("Rejected updateSettings from non-host player %s%n", playerId);
+            sendError(playerId, "HOST_ONLY", "Only the host can change settings in an open lobby.");
+            return;
+        }
+        int maxPlayers = message.path("maxPlayers").asInt(-1);
+        int scoreGoal = message.path("scoreGoal").asInt(-1);
+        if (!room.updateSettings(maxPlayers, scoreGoal)) {
+            sendError(playerId, "INVALID_SETTINGS", "Choose 2 to 8 players (at least the current room size) and a score goal from 5 to 50.");
+            return;
+        }
         broadcast(room);
     }
 

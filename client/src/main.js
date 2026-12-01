@@ -5,6 +5,7 @@ import '@fontsource/fredoka/latin-600.css';
 import '@fontsource/nunito/latin-400.css';
 import '@fontsource/nunito/latin-600.css';
 import './ui/theme.css';
+import './ui/auth.css';
 import { SNOWMAN_CONFIG, getVariantConfig } from './SnowmanConfig.js';
 import { SnowmanRig } from './SnowmanRig.js';
 import { SnowmanAnimator } from './SnowmanAnimator.js';
@@ -13,6 +14,7 @@ import { TitleSceneRenderer } from './TitleSceneRenderer.js';
 import { AIM_CONFIG, angleDiff, resolveCameraAimPoint, directionFromHand, resolveMuzzleBlock } from './AimSystem.js';
 import { CHRISTMAS_ARENA } from './ChristmasArena.js';
 import { KnockoutFx, resetVisual } from './KnockoutFx.js';
+import { resize3D } from './Resize3D.js';
 
 const $ = selector => document.querySelector(selector);
 // Vite replaces import.meta.env for its bundles. The typeof guard also keeps
@@ -23,6 +25,7 @@ function traceKnockout(step, playerId, visible = '-') {
   if (knockoutDebug) console.info(`[KO] ${step} id=${playerId || '-'} rigVisible=${visible}`);
 }
 const performanceEnabled = isDevelopmentBuild || new URLSearchParams(location.search).get('debug') === '1';
+const debugErrorsVisible = location.hash === '#debug' || new URLSearchParams(location.search).get('dev') === '1';
 const performanceTools = $('#performance-tools');
 const performanceToggle = $('#performance-toggle');
 const performanceOverlay = $('#performance-overlay');
@@ -41,11 +44,11 @@ function reportClientError(source, error) {
   if (reportedRenderErrors.has(key)) return;
   reportedRenderErrors.add(key);
   console.error(`[Snowman ${source}]`, error);
-  if (renderingError) {
-    // Keep the actual failure visible in production too. This is a local game
-    // client error and the extra context makes rendering failures diagnosable.
+  if (renderingError && debugErrorsVisible) {
     renderingError.textContent = `3D scene error (${source}): ${message}`;
     renderingError.hidden = false;
+  } else if (renderingError) {
+    renderingError.hidden = true;
   }
 }
 window.addEventListener('error', event => reportClientError('startup', event.error || event.message));
@@ -120,10 +123,6 @@ const deviceStartsWithTouch = touchDevice;
 let crouchMode = safeStorageGet('snowmanCrouchMode') || (deviceStartsWithTouch ? 'toggle' : 'hold');
 let crouchToggled = false;
 let mobileDashUntil = 0;
-let aimHoldMode = false;
-let controlEditMode = false;
-let controlLayout = {};
-let selectedControl = 'joystick';
 let screenShakeStartedAt = 0;
 const cameraOffsetDynamic = new THREE.Vector3();
 const aimCameraOffsetDynamic = new THREE.Vector3();
@@ -149,13 +148,16 @@ const controlElements = {
 };
 const defaultControlLayouts = {
   portrait: { joystick: [14, 82], throw: [87, 82], aim: [90, 58], crouch: [64, 81], dash: [74, 69] },
-  landscape: { joystick: [10, 77], throw: [92, 78], aim: [89, 60], crouch: [68, 78], dash: [77, 60] }
+  landscape: { joystick: [16, 80], throw: [92, 83], aim: [77, 62], crouch: [77, 80], dash: [88, 62] }
 };
 function controlOrientation() { return matchMedia('(orientation: portrait)').matches ? 'portrait' : 'landscape'; }
+let controlEditMode = false;
+let controlLayout = {};
+let selectedControl = 'joystick';
+let aimHoldMode = false;
 function controlLayoutKey() { return `snowmanControls_v2_${controlOrientation()}`; }
 function loadControlLayout() {
-  try { controlLayout = JSON.parse(localStorage.getItem(controlLayoutKey()) || '{}') || {}; }
-  catch { controlLayout = {}; }
+  try { controlLayout = JSON.parse(safeStorageGet(controlLayoutKey()) || '{}') || {}; } catch { controlLayout = {}; }
   const options = controlLayout.options || {};
   aimHoldMode = Boolean(options.aimHoldMode);
   if (options.crouchMode === 'hold' || options.crouchMode === 'toggle') crouchMode = options.crouchMode;
@@ -164,13 +166,10 @@ function loadControlLayout() {
   $('#hide-crouch').checked = Boolean(options.hideCrouch);
   $('#hide-dash').checked = Boolean(options.hideDash);
   for (const name of Object.keys(controlElements)) {
-    const fallback = defaultControlLayouts[controlOrientation()][name];
+    const [x, y] = defaultControlLayouts[controlOrientation()][name];
     const saved = controlLayout[name] || {};
-    controlLayout[name] = {
-      x: Number.isFinite(saved.x) ? saved.x : fallback[0], y: Number.isFinite(saved.y) ? saved.y : fallback[1],
-      size: THREE.MathUtils.clamp(Number(saved.size) || 100, 70, 150),
-      opacity: THREE.MathUtils.clamp(Number(saved.opacity) || 72, 30, 100)
-    };
+    controlLayout[name] = { x: Number.isFinite(saved.x) ? saved.x : x, y: Number.isFinite(saved.y) ? saved.y : y,
+      size: THREE.MathUtils.clamp(Number(saved.size) || 100, 70, 150), opacity: THREE.MathUtils.clamp(Number(saved.opacity) || 72, 30, 100) };
   }
   applyControlLayout();
 }
@@ -181,36 +180,27 @@ function applyControlLayout() {
     const element = getElement(); if (!element) continue;
     const settings = controlLayout[name] || { x: 50, y: 50, size: 100, opacity: 72 };
     const rect = element.getBoundingClientRect();
-    const halfWidth = Math.max(32, rect.width / 2);
-    const halfHeight = Math.max(32, rect.height / 2);
+    const halfWidth = Math.max(32, rect.width / 2), halfHeight = Math.max(32, rect.height / 2);
     settings.x = THREE.MathUtils.clamp(Number(settings.x) || 50, (halfWidth + 8) / viewportWidth * 100, 100 - (halfWidth + 8) / viewportWidth * 100);
     settings.y = THREE.MathUtils.clamp(Number(settings.y) || 50, (halfHeight + 8) / viewportHeight * 100, 100 - (halfHeight + 8) / viewportHeight * 100);
     element.style.left = `${settings.x}%`; element.style.top = `${settings.y}%`;
     element.style.right = 'auto'; element.style.bottom = 'auto'; element.style.transform = 'translate(-50%, -50%)';
     element.style.setProperty('--control-scale', String(settings.size / 100));
     element.style.setProperty('--control-opacity', String(settings.opacity / 100));
-    element.classList.toggle('control-hidden', Boolean(name === 'crouch' && $('#hide-crouch')?.checked)
-      || Boolean(name === 'dash' && $('#hide-dash')?.checked));
+    element.classList.toggle('control-hidden', (name === 'crouch' && $('#hide-crouch').checked) || (name === 'dash' && $('#hide-dash').checked));
   }
 }
 let viewportLayoutTimer = 0;
 let orientationLayoutPending = false;
-function scheduleViewportLayout(reloadOrientationLayout = false) {
-  orientationLayoutPending ||= reloadOrientationLayout;
+function scheduleViewportLayout() {
   clearTimeout(viewportLayoutTimer);
   requestAnimationFrame(() => {
-    if (orientationLayoutPending && !controlEditMode) loadControlLayout();
-    else applyControlLayout();
+    if (orientationLayoutPending && !controlEditMode) loadControlLayout(); else applyControlLayout();
     resizeRenderers();
     requestAnimationFrame(() => { applyControlLayout(); resizeRenderers(); });
   });
   // Mobile browsers often settle their fullscreen/visual viewport after the first resize.
-  viewportLayoutTimer = setTimeout(() => {
-    if (orientationLayoutPending && !controlEditMode) loadControlLayout();
-    else applyControlLayout();
-    orientationLayoutPending = false;
-    resizeRenderers();
-  }, 180);
+  viewportLayoutTimer = setTimeout(() => { if (orientationLayoutPending && !controlEditMode) loadControlLayout(); else applyControlLayout(); orientationLayoutPending = false; resizeRenderers(); }, 180);
 }
 function saveControlLayout() {
   controlLayout.options = { aimHoldMode, crouchMode, hideCrouch: $('#hide-crouch').checked, hideDash: $('#hide-dash').checked };
@@ -220,25 +210,22 @@ function selectControl(name) {
   selectedControl = name;
   const settings = controlLayout[name];
   $('#control-target').value = name;
-  $('#control-size').value = settings.size; $('#control-size-value').value = `${settings.size}%`;
   $('#control-opacity').value = settings.opacity; $('#control-opacity-value').value = `${settings.opacity}%`;
   for (const [key, getElement] of Object.entries(controlElements)) getElement()?.classList.toggle('edit-selected', key === name);
 }
 function findControlOverlaps() {
-  const entries = Object.entries(controlElements).map(([key, getElement]) => [key, getElement()])
-    .filter(([, element]) => element && !element.classList.contains('control-hidden'));
-  const collisions = [];
+  const entries = Object.entries(controlElements).map(([name, get]) => [name, get()]).filter(([, el]) => el && !el.classList.contains('control-hidden'));
+  const overlaps = [];
   for (let i = 0; i < entries.length; i++) for (let j = i + 1; j < entries.length; j++) {
-    const [aName, a] = entries[i], [bName, b] = entries[j];
-    const x = a.getBoundingClientRect(), y = b.getBoundingClientRect();
-    if (x.left < y.right && x.right > y.left && x.top < y.bottom && x.bottom > y.top) collisions.push(`${aName} + ${bName}`);
+    const a = entries[i][1].getBoundingClientRect(), b = entries[j][1].getBoundingClientRect();
+    if (a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top) overlaps.push(`${entries[i][0]} + ${entries[j][0]}`);
   }
-  return collisions;
+  return overlaps;
 }
 function reportControlOverlaps() {
-  const collisions = findControlOverlaps();
-  $('#control-overlap-warning').textContent = collisions.length ? `Overlapping: ${collisions.join(', ')}` : 'No control overlaps detected.';
-  return collisions;
+  const overlaps = findControlOverlaps();
+  $('#control-overlap-warning').textContent = overlaps.length ? `Overlapping: ${overlaps.join(', ')}` : 'No control overlaps detected.';
+  return overlaps;
 }
 function setControlEditMode(enabled) {
   controlEditMode = enabled;
@@ -246,61 +233,27 @@ function setControlEditMode(enabled) {
   $('#control-editor').hidden = !enabled;
   mobileControls.hidden = enabled ? false : !(gameStatus === 'IN_GAME' && touchDevice);
   if (enabled) { paused = true; $('#pause-menu').hidden = true; selectControl(selectedControl); reportControlOverlaps(); }
-  else { $('#pause-menu').hidden = paused; }
+  else $('#pause-menu').hidden = paused;
 }
 for (const [name, getElement] of Object.entries(controlElements)) {
   const element = getElement();
   element.addEventListener('pointerdown', event => {
     if (!controlEditMode) return;
-    event.preventDefault(); event.stopPropagation(); selectControl(name);
-    element.setPointerCapture(event.pointerId);
-    const move = moveEvent => {
-      if (moveEvent.pointerId !== event.pointerId) return;
-      controlLayout[name].x = moveEvent.clientX / innerWidth * 100;
-      controlLayout[name].y = moveEvent.clientY / innerHeight * 100;
-      applyControlLayout(); reportControlOverlaps();
-    };
-    const finish = finishEvent => {
-      if (finishEvent.pointerId !== event.pointerId) return;
-      element.removeEventListener('pointermove', move);
-      element.removeEventListener('pointerup', finish);
-      element.removeEventListener('pointercancel', finish);
-    };
-    element.addEventListener('pointermove', move);
-    element.addEventListener('pointerup', finish);
-    element.addEventListener('pointercancel', finish);
+    event.preventDefault(); event.stopImmediatePropagation(); selectControl(name); element.setPointerCapture(event.pointerId);
+    const move = moveEvent => { if (moveEvent.pointerId !== event.pointerId) return; controlLayout[name].x = moveEvent.clientX / innerWidth * 100; controlLayout[name].y = moveEvent.clientY / innerHeight * 100; applyControlLayout(); reportControlOverlaps(); };
+    const finish = finishEvent => { if (finishEvent.pointerId !== event.pointerId) return; element.removeEventListener('pointermove', move); element.removeEventListener('pointerup', finish); element.removeEventListener('pointercancel', finish); };
+    element.addEventListener('pointermove', move); element.addEventListener('pointerup', finish); element.addEventListener('pointercancel', finish);
   });
-  element.addEventListener('click', event => { if (controlEditMode) { event.preventDefault(); event.stopPropagation(); selectControl(name); } });
+  element.addEventListener('click', event => { if (controlEditMode) { event.preventDefault(); event.stopImmediatePropagation(); selectControl(name); } });
 }
-$('#customize-controls-open').addEventListener('click', () => setControlEditMode(true));
+$('#customize-controls-open').addEventListener('click', () => { if (touchDevice && gameStatus === 'IN_GAME') setControlEditMode(true); });
 $('#control-target').addEventListener('change', event => selectControl(event.target.value));
-$('#control-size').addEventListener('input', event => {
-  controlLayout[selectedControl].size = Number(event.target.value);
-  $('#control-size-value').value = `${event.target.value}%`; applyControlLayout(); reportControlOverlaps();
-});
-$('#control-opacity').addEventListener('input', event => {
-  controlLayout[selectedControl].opacity = Number(event.target.value);
-  $('#control-opacity-value').value = `${event.target.value}%`; applyControlLayout();
-});
+$('#control-opacity').addEventListener('input', event => { controlLayout[selectedControl].opacity = Number(event.target.value); $('#control-opacity-value').value = `${event.target.value}%`; applyControlLayout(); });
 $('#aim-hold-mode').addEventListener('change', event => { aimHoldMode = event.target.checked; });
-$('#crouch-hold-mode').addEventListener('change', event => { crouchMode = event.target.checked ? 'hold' : 'toggle'; crouchModeSelect.value = crouchMode; });
-$('#hide-crouch').addEventListener('change', applyControlLayout);
-$('#hide-dash').addEventListener('change', applyControlLayout);
-$('#controls-save').addEventListener('click', () => {
-  const collisions = reportControlOverlaps();
-  if (collisions.length && !window.confirm(`Controls overlap (${collisions.join(', ')}). Save anyway?`)) return;
-  saveControlLayout(); setControlEditMode(false); paused = false;
-});
-$('#controls-reset').addEventListener('click', () => {
-  controlLayout = {};
-  for (const name of Object.keys(controlElements)) {
-    const p = defaultControlLayouts[controlOrientation()][name];
-    controlLayout[name] = { x: p[0], y: p[1], size: 100, opacity: 72 };
-  }
-  $('#hide-crouch').checked = $('#hide-dash').checked = $('#aim-hold-mode').checked = false;
-  $('#crouch-hold-mode').checked = false; crouchMode = 'toggle'; aimHoldMode = false;
-  applyControlLayout(); selectControl(selectedControl); reportControlOverlaps();
-});
+$('#crouch-hold-mode').addEventListener('change', event => { crouchMode = event.target.checked ? 'hold' : 'toggle'; $('#crouch-mode').value = crouchMode; });
+$('#hide-crouch').addEventListener('change', applyControlLayout); $('#hide-dash').addEventListener('change', applyControlLayout);
+$('#controls-save').addEventListener('click', () => { const overlaps = reportControlOverlaps(); if (overlaps.length && !window.confirm(`Controls overlap (${overlaps.join(', ')}). Save anyway?`)) return; saveControlLayout(); setControlEditMode(false); paused = false; });
+$('#controls-reset').addEventListener('click', () => { controlLayout = {}; for (const name of Object.keys(controlElements)) { const [x,y] = defaultControlLayouts[controlOrientation()][name]; controlLayout[name] = { x,y,size:100,opacity:72 }; } $('#hide-crouch').checked = $('#hide-dash').checked = $('#aim-hold-mode').checked = false; $('#crouch-hold-mode').checked = false; crouchMode = 'toggle'; aimHoldMode = false; applyControlLayout(); selectControl(selectedControl); reportControlOverlaps(); });
 $('#controls-cancel').addEventListener('click', () => { loadControlLayout(); setControlEditMode(false); paused = false; });
 loadControlLayout();
 
@@ -499,6 +452,8 @@ let myId = null;
 let socket = null;
 let socketRejected = false;
 let accountMode = 'login';
+let activeAuthView = 'LOGIN';
+let authHowToReturn = 'login';
 let currentProfile = null;
 let botDifficultyConfig = null;
 let botDifficultyRequest = null;
@@ -1578,20 +1533,19 @@ function fitPreviewCamera() {
   previewGroup.updateMatrixWorld(true);
   const bounds = new THREE.Box3().setFromObject(previewGroup);
   if (bounds.isEmpty()) return;
-  const size = bounds.getSize(new THREE.Vector3());
   const center = bounds.getCenter(new THREE.Vector3());
+  const sphere = bounds.getBoundingSphere(new THREE.Sphere());
   const verticalFov = THREE.MathUtils.degToRad(previewCamera.fov);
   const horizontalFov = 2 * Math.atan(Math.tan(verticalFov / 2) * Math.max(0.25, previewCamera.aspect));
-  const fitHeight = size.y * 0.5 / Math.tan(verticalFov / 2);
-  const fitWidth = size.x * 0.5 / Math.tan(horizontalFov / 2);
-  const distance = Math.max(fitHeight, fitWidth, size.z) * 1.22;
-  const front = new THREE.Vector3(0.16, 0.10, 1).normalize();
+  const halfFov = Math.min(verticalFov, horizontalFov) * 0.5;
+  const distance = sphere.radius / Math.sin(halfFov) * 1.12;
+  const front = new THREE.Vector3(0.08, 0.08, 1).normalize();
   previewCamera.position.copy(center).addScaledVector(front, distance);
   previewCamera.near = Math.max(0.01, distance / 100);
-  previewCamera.far = Math.max(40, distance * 4);
-  previewCamera.lookAt(center.x, bounds.min.y + size.y * 0.48, center.z);
+  previewCamera.far = Math.max(40, distance + sphere.radius * 3);
+  previewCamera.lookAt(center);
   previewCamera.updateProjectionMatrix();
-  const groundRadius = Math.max(size.x, size.z) * 0.5 + 0.35;
+  const groundRadius = Math.max(bounds.max.x - bounds.min.x, bounds.max.z - bounds.min.z) * 0.5 + 0.35;
   previewGround.scale.setScalar(groundRadius / 2.2);
 }
 
@@ -2403,7 +2357,7 @@ function renderRoom(room) {
   roomMenu.hidden = true;
   lobbyView.hidden = false;
   requestAnimationFrame(resizeRenderers);
-  minimapWrap.hidden = false;
+  minimapWrap.hidden = room.status !== 'IN_GAME';
   setMenuAvatarVisible(false);
   $('#room-code-label').textContent = room.roomCode;
   $('#room-code-mini').textContent = room.roomCode;
@@ -2427,6 +2381,13 @@ function renderRoom(room) {
     chip.append(caption, text);
     return chip;
   }));
+  const roomSettingsControls = $('#lobby-settings-controls');
+  const maxPlayersControl = $('#lobby-max-players');
+  const scoreGoalControl = $('#lobby-score-goal');
+  roomSettingsControls.hidden = room.status !== 'LOBBY' || room.hostId !== myId;
+  for (const option of maxPlayersControl.options) option.disabled = Number(option.value) < room.players.length;
+  if (document.activeElement !== maxPlayersControl) maxPlayersControl.value = String(room.maxPlayers);
+  if (document.activeElement !== scoreGoalControl) scoreGoalControl.value = String(room.scoreGoal);
   $('#lobby-bot-controls').hidden = room.status !== 'LOBBY' || room.hostId !== myId;
   if (room.status !== 'IN_GAME') {
     const list = $('#player-list');
@@ -2481,8 +2442,8 @@ function renderRoom(room) {
       resetVisual(player);
       traceKnockout('reset done (match start)', player.id, player.group.visible);
     }
-    $('#room-corner').classList.remove('collapsed');
-    $('#room-corner-toggle').setAttribute('aria-expanded', 'true');
+    $('#room-corner').classList.add('collapsed');
+    $('#room-corner-toggle').setAttribute('aria-expanded', 'false');
     crouchToggled = false;
     mobileDashUntil = 0;
     keys.delete('c');
@@ -2498,9 +2459,9 @@ function renderRoom(room) {
   $('#desktop-pause').hidden = room.status !== 'IN_GAME' || touchMatch;
   $('#match-fullscreen').hidden = room.status !== 'IN_GAME' || touchMatch;
   $('#mobile-fullscreen').hidden = !touchMatch;
+  $('#customize-controls-open').hidden = !touchMatch;
   $('#menu-fullscreen').hidden = room.status === 'IN_GAME';
-  minimapWrap.hidden = room.status === 'IN_GAME' ? minimapWrap.hidden : false;
-  $('#customize-controls-open').hidden = !touchDevice || room.status !== 'IN_GAME';
+  minimapWrap.hidden = room.status !== 'IN_GAME';
   mobileControls.hidden = !touchMatch;
   if (touchMatch) scheduleViewportLayout();
   document.body.classList.toggle('game-active', room.status === 'IN_GAME');
@@ -2697,6 +2658,7 @@ function connect(takeOver = false) {
       }
       status.textContent = message.message;
       accountMessage.textContent = message.message;
+      showQualityToast(message.message || 'The requested action failed.');
     }
   });
   connection.addEventListener('close', () => {
@@ -2710,6 +2672,17 @@ function connect(takeOver = false) {
 
 function send(message) {
   if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
+}
+
+function sendRoomAction(message) {
+  if (socket?.readyState !== WebSocket.OPEN) {
+    const error = new Error('The game server is not connected. Please wait for it to reconnect, then try again.');
+    console.error('Room action was not sent:', error);
+    showQualityToast(error.message);
+    return false;
+  }
+  send(message);
+  return true;
 }
 
 function syncScreenVisibility(animateTitle = true) {
@@ -2727,8 +2700,11 @@ function syncScreenVisibility(animateTitle = true) {
   document.body.classList.toggle('logged-in', profileActive);
   document.body.classList.toggle('scene-shell-active', sceneActive);
   accountPanel.hidden = !(loginActive || profileActive);
-  authView.hidden = !loginActive;
-  profileView.hidden = !profileActive;
+  const howToActive = activeAuthView === 'HOW_TO_PLAY';
+  authView.hidden = !loginActive && !howToActive;
+  profileView.hidden = !profileActive || (howToActive && authHowToReturn === 'menu');
+  $('#auth-view > .account-sign').hidden = howToActive;
+  $('#menu-how-to-view').hidden = !howToActive;
   // The menu is active while the room chooser and lobby are both closed.
   $('#main-menu-view').hidden = !profileActive || !roomMenu.hidden || !lobbyView.hidden;
   thanksScreen.hidden = state !== ScreenState.THANKS;
@@ -2758,7 +2734,12 @@ function setScreenMode(mode) {
   const debug = document.getElementById('ui-layout-debug');
   if (!debug || location.hash !== '#debug') return;
   const root = document.querySelector('.account-panel:not([hidden]) #main-menu-view:not([hidden]), .account-panel:not([hidden]) #auth-view:not([hidden]), .pause-card, .results-view');
-  debug.textContent = `${innerWidth}×${innerHeight} · ${mode} · scroll ${root ? `${root.scrollHeight}/${root.clientHeight}` : 'n/a'} · touch ${debug.dataset.touchTarget || '—'}`;
+  const canvas = renderer?.domElement;
+  const cssAspect = canvas?.clientHeight ? canvas.clientWidth / canvas.clientHeight : 0;
+  const bufferAspect = canvas?.height ? canvas.width / canvas.height : 0;
+  const cameraAspect = camera?.aspect || 0;
+  const mismatch = [bufferAspect, cameraAspect].some(value => cssAspect && Math.abs(value / cssAspect - 1) > 0.01);
+  debug.textContent = `${innerWidth}x${innerHeight} ${mode} canvas css/buffer/camera ${cssAspect.toFixed(3)}/${bufferAspect.toFixed(3)}/${cameraAspect.toFixed(3)}${mismatch ? ' WARNING aspect' : ''} scroll ${root ? `${root.scrollHeight}/${root.clientHeight}` : 'n/a'} touch ${debug.dataset.touchTarget || '-'}`;
 }
 
 if (location.hash === '#debug') {
@@ -2776,6 +2757,7 @@ if (location.hash === '#debug') {
 function openLoginScreen(message = 'Log in to open your saved profile.') {
   setMusicMode(null);
   if (screenFlow.state === ScreenState.TITLE) screenFlow.play(false);
+  activeAuthView = 'LOGIN';
   accountMode = 'login';
   $('#account-submit').textContent = 'LOG IN';
   $('#login-tab').classList.add('is-active');
@@ -2797,6 +2779,7 @@ function openLoginScreen(message = 'Log in to open your saved profile.') {
 syncScreenVisibility(false);
 
 function showProfile(profile) {
+  activeAuthView = accountMode === 'register' ? 'REGISTER' : 'LOGIN';
   socketRejected = false;
   if (screenFlow.state === ScreenState.TITLE) screenFlow.play(true);
   else if (screenFlow.state === ScreenState.LOGIN) screenFlow.loginSucceeded();
@@ -2839,13 +2822,17 @@ async function accountRequest(path, method = 'GET', body = null) {
 
 $('#account-mode').addEventListener('click', () => {
   accountMode = accountMode === 'login' ? 'register' : 'login';
-  $('#account-submit').textContent = accountMode === 'login' ? 'LOG IN' : 'REGISTER';
+  activeAuthView = accountMode === 'register' ? 'REGISTER' : 'LOGIN';
+  $('#account-submit').innerHTML = accountMode === 'login' ? '<svg><use href="#ui-login"/></svg> LOG IN' : '<svg><use href="#ui-user-plus"/></svg> REGISTER';
   $('#account-mode').textContent = accountMode === 'login' ? 'CREATE ACCOUNT' : 'BACK TO LOG IN';
   $('#login-tab').classList.toggle('is-active', accountMode === 'login');
   $('#register-tab').classList.toggle('is-active', accountMode === 'register');
   $('#login-tab').setAttribute('aria-selected', String(accountMode === 'login'));
   $('#register-tab').setAttribute('aria-selected', String(accountMode === 'register'));
   $('#account-password').autocomplete = accountMode === 'login' ? 'current-password' : 'new-password';
+  $('#auth-heading').textContent = accountMode === 'login' ? 'Welcome back!' : 'Join the Adventure!';
+  $('#auth-subtitle').textContent = accountMode === 'login' ? 'Log in to continue your adventure.' : 'Create your account to get started.';
+  $('#password-hint').hidden = accountMode !== 'register';
   accountMessage.textContent = accountMode === 'login' ? 'Log in to open your saved profile.' : 'Use a password with at least 8 characters.';
   $('#account-error').hidden = true;
   $('#account-error').textContent = '';
@@ -2857,7 +2844,7 @@ $('#password-visibility').addEventListener('click', event => {
   const password = $('#account-password');
   const reveal = password.type === 'password';
   password.type = reveal ? 'text' : 'password';
-  event.currentTarget.textContent = reveal ? 'HIDE' : 'SHOW';
+  event.currentTarget.classList.toggle('is-visible', reveal);
   event.currentTarget.setAttribute('aria-label', reveal ? 'Hide password' : 'Show password');
   event.currentTarget.setAttribute('aria-pressed', String(reveal));
 });
@@ -2867,6 +2854,34 @@ $('#login-back').addEventListener('click', () => {
   setMusicMode('TITLE');
   syncScreenVisibility();
 });
+function openHowTo(returnTo = 'login') {
+  authHowToReturn = returnTo;
+  activeAuthView = 'HOW_TO_PLAY';
+  authView.hidden = false;
+  profileView.hidden = true;
+  $('.account-sign:not(#menu-how-to-view)').hidden = true;
+  $('#menu-how-to-view').hidden = false;
+  $('#menu-settings-view').hidden = true;
+  $('#room-menu-view').hidden = true;
+  syncScreenVisibility();
+}
+function closeHowTo() {
+  activeAuthView = authHowToReturn === 'register' ? 'REGISTER' : 'LOGIN';
+  $('#menu-how-to-view').hidden = true;
+  $('.account-sign:not(#menu-how-to-view)').hidden = false;
+  if (authHowToReturn === 'menu') {
+    authView.hidden = true;
+    profileView.hidden = false;
+    $('#main-menu-view').hidden = false;
+  } else {
+    authView.hidden = false;
+    profileView.hidden = true;
+  }
+  syncScreenVisibility();
+}
+$('#auth-how-to').addEventListener('click', () => openHowTo(accountMode));
+$('#menu-how-to').addEventListener('click', () => openHowTo('menu'));
+$('#auth-how-to-back').addEventListener('click', closeHowTo);
 
 $('#menu-play').addEventListener('click', () => {
   $('#main-menu-view').hidden = true;
@@ -2889,10 +2904,8 @@ function showMenuSubscreen(id) {
   $('#menu-how-to-view').hidden = id !== 'menu-how-to-view';
   $('#menu-settings-view').hidden = id !== 'menu-settings-view';
 }
-$('#menu-how-to').addEventListener('click', () => showMenuSubscreen('menu-how-to-view'));
 $('#menu-settings').addEventListener('click', () => showMenuSubscreen('menu-settings-view'));
 document.querySelectorAll('[data-menu-back]').forEach(button => button.addEventListener('click', () => {
-  $('#menu-how-to-view').hidden = true;
   $('#menu-settings-view').hidden = true;
   $('#main-menu-view').hidden = false;
 }));
@@ -2909,11 +2922,13 @@ $('#settings-crosshair-color').addEventListener('input', e => {
   safeStorageSet('snowmanCrosshairColor', e.target.value);
 });
 document.querySelectorAll('[data-quality]').forEach(button => button.addEventListener('click', () => {
-  $('#graphics-quality').value = button.dataset.quality;
   setGraphicsPreset(button.dataset.quality, false);
 }));
-$('.touch-settings').hidden = !touchDevice;
-$('#settings-customize-controls').addEventListener('click', () => setControlEditMode(true));
+document.querySelectorAll('[data-quality]').forEach(button => {
+  const selected = button.dataset.quality === graphicsPreset;
+  button.classList.toggle('active', selected);
+  button.setAttribute('aria-pressed', String(selected));
+});
 const savedSensitivity = Number(safeStorageGet('snowmanLookSensitivity') || 100);
 $('#menu-sensitivity').value = String(savedSensitivity);
 $('#menu-sensitivity').addEventListener('input', e => {
@@ -3065,7 +3080,12 @@ function syncKeyboardLayout() {
   const inputFocused = accountInputs.includes(document.activeElement);
   const keyboardOpen = inputFocused && viewport && window.innerHeight - viewport.height > 140;
   document.body.classList.toggle('keyboard-open', Boolean(keyboardOpen));
-  if (keyboardOpen) requestAnimationFrame(() => titleScene?.resize());
+  authView.style.height = keyboardOpen ? `${viewport.height}px` : '';
+  authView.style.top = keyboardOpen ? `${viewport.offsetTop}px` : '';
+  if (keyboardOpen) requestAnimationFrame(() => {
+    titleScene?.resize();
+    document.activeElement?.scrollIntoView({ block: 'nearest' });
+  });
 }
 for (const input of accountInputs) {
   input.addEventListener('focus', syncKeyboardLayout);
@@ -3078,6 +3098,53 @@ for (const input of accountInputs) {
 window.visualViewport?.addEventListener('resize', syncKeyboardLayout);
 window.visualViewport?.addEventListener('scroll', syncKeyboardLayout);
 window.addEventListener('resize', syncKeyboardLayout);
+
+function syncScrollFades(element) {
+  const panelColor = getComputedStyle(element).backgroundColor;
+  if (panelColor !== 'rgba(0, 0, 0, 0)') element.style.setProperty('--scroll-fade-color', panelColor);
+  if (!element.classList.contains('scroll-fade-ready')) {
+    element.classList.add('scroll-fade-ready');
+    for (const edge of ['top', 'bottom']) {
+      const fade = document.createElement('i');
+      fade.className = `scroll-fade scroll-fade-${edge}`;
+      fade.setAttribute('aria-hidden', 'true');
+      element.append(fade);
+    }
+  }
+  element.classList.toggle('has-more-top', element.scrollTop > 1);
+  element.classList.toggle('has-more-bottom', element.scrollTop + element.clientHeight < element.scrollHeight - 1);
+}
+function updateScrollFades() {
+  document.querySelectorAll('body *').forEach(element => {
+    const style = getComputedStyle(element);
+    if (/(auto|scroll)/.test(`${style.overflowY} ${style.overflow}`) && element.scrollHeight > element.clientHeight + 1) {
+      syncScrollFades(element);
+      if (!element.dataset.fadeEvents) {
+        element.dataset.fadeEvents = '1';
+        element.addEventListener('scroll', () => syncScrollFades(element), { passive: true });
+        new ResizeObserver(() => syncScrollFades(element)).observe(element);
+        let dragY = 0;
+        element.addEventListener('pointerdown', event => {
+          if (event.pointerType !== 'mouse' || event.button !== 0 || event.target.closest('button,input,select,a,textarea')) return;
+          dragY = event.clientY;
+          element.setPointerCapture(event.pointerId);
+        });
+        element.addEventListener('pointermove', event => {
+          if (!element.hasPointerCapture(event.pointerId) || !dragY) return;
+          element.scrollTop -= event.clientY - dragY;
+          dragY = event.clientY;
+        });
+        element.addEventListener('pointerup', event => {
+          if (element.hasPointerCapture(event.pointerId)) element.releasePointerCapture(event.pointerId);
+          dragY = 0;
+        });
+      }
+    }
+  });
+}
+new MutationObserver(updateScrollFades).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'hidden', 'style'] });
+window.addEventListener('resize', updateScrollFades);
+requestAnimationFrame(updateScrollFades);
   try { window.close(); } catch { /* The thanks view is the supported in-page exit. */ }
   if (!window.closed) {
     thanksScreen.hidden = false;
@@ -3157,22 +3224,30 @@ $('#delete-account').addEventListener('click', async () => {
   } catch (error) { accountMessage.textContent = error.message; }
 });
 
-$('#host-room').addEventListener('click', () => { unlockAudio(); enterFullscreen(); send({
+$('#host-room').addEventListener('click', () => { unlockAudio(); enterFullscreen(); sendRoomAction({
   type: 'host',
   maxPlayers: Number($('#max-players').value),
   scoreGoal: Number($('#score-goal').value),
   mapSize: $('#map-size').value
 }); });
-$('#join-room').addEventListener('click', () => { unlockAudio(); send({ type: 'joinRoom', roomCode: $('#room-code-input').value.trim().toUpperCase() }); });
+$('#join-room').addEventListener('click', () => { unlockAudio(); sendRoomAction({ type: 'joinRoom', roomCode: $('#room-code-input').value.trim().toUpperCase() }); });
 $('#play-vs-bots').addEventListener('click', () => {
   unlockAudio();
-  send({ type: 'practiceBots', level: Number($('#practice-bot-level').value) || 1 });
+  sendRoomAction({ type: 'practiceBots', level: Number($('#practice-bot-level').value) || 1 });
 });
 $('#lobby-add-bots').addEventListener('click', () => {
   const level = Number($('#lobby-bot-level').value) || 1;
   send({ type: 'addBots', level });
   $('#lobby-bot-message').textContent = `Adding level ${level} bots…`;
 });
+for (const control of [$('#lobby-max-players'), $('#lobby-score-goal')]) {
+  control.addEventListener('change', () => {
+    const maxPlayers = Number($('#lobby-max-players').value);
+    const scoreGoal = Number($('#lobby-score-goal').value);
+    if (!Number.isInteger(maxPlayers) || !Number.isInteger(scoreGoal)) return;
+    sendRoomAction({ type: 'updateSettings', maxPlayers, scoreGoal });
+  });
+}
 $('#practice-bot-level').addEventListener('change', () => renderBotProgress());
 $('#room-code-input').addEventListener('input', event => { event.target.value = event.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5); });
 $('#ready-toggle').addEventListener('click', () => {
@@ -3209,10 +3284,6 @@ $('#invert-y').checked = invertY;
 $('#invert-y').addEventListener('change', event => { invertY = event.target.checked; localStorage.setItem('snowmanInvertY', String(invertY)); });
 $('#limit-vertical').checked = limitVerticalAngle;
 $('#limit-vertical').addEventListener('change', event => { limitVerticalAngle = event.target.checked; localStorage.setItem('snowmanLimitVertical', String(limitVerticalAngle)); });
-$('#graphics-quality').value = graphicsPreset;
-$('#graphics-quality').addEventListener('change', event => {
-  setGraphicsPreset(event.target.value, false);
-});
 function syncSoundControls() {
   const menuSound = $('#mute-audio');
   const titleSound = $('#title-sound-toggle');
@@ -3239,16 +3310,6 @@ syncSoundControls();
 $('#mute-audio').addEventListener('click', toggleSound);
 $('#title-sound-toggle').addEventListener('click', toggleSound);
 $('#menu-mute-audio').addEventListener('click', toggleSound);
-function selectLobbyPane(name) {
-  const snowman = name === 'snowman';
-  $('#lobby-room-pane').hidden = snowman;
-  $('#lobby-snowman-pane').hidden = !snowman;
-  $('#lobby-room-tab').classList.toggle('active', !snowman);
-  $('#lobby-snowman-tab').classList.toggle('active', snowman);
-  if (snowman) requestAnimationFrame(resizeRenderers);
-}
-$('#lobby-room-tab').addEventListener('click', () => selectLobbyPane('room'));
-$('#lobby-snowman-tab').addEventListener('click', () => selectLobbyPane('snowman'));
 $('#lobby-fullscreen').addEventListener('click', toggleFullscreen);
 function toggleAim() {
   aimMode = !aimMode;
@@ -3279,23 +3340,17 @@ window.addEventListener('keydown', event => {
   if (!event.repeat && key === 'v' && gameStatus === 'IN_GAME') swapAimShoulder();
 });
 const mobileAimButton = $('#mobile-aim');
-const aimPointers = new Set();
 mobileAimButton.addEventListener('pointerdown', event => {
   if (controlEditMode || gameStatus !== 'IN_GAME' || paused || event.button !== 0) return;
   event.preventDefault(); event.stopPropagation();
   mobileAimButton.setPointerCapture(event.pointerId);
-  if (aimHoldMode) {
-    aimPointers.add(event.pointerId);
-    if (!aimMode) toggleAim();
-  } else toggleAim();
+  toggleAim();
 });
 for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) mobileAimButton.addEventListener(type, event => {
   event.preventDefault(); event.stopPropagation();
-  if (aimPointers.delete(event.pointerId) && aimPointers.size === 0 && aimHoldMode && aimMode) toggleAim();
 });
 mobileAimButton.addEventListener('click', event => {
-  // Preserve keyboard activation without depending on a synthesized touch click.
-  if (event.detail === 0 && !controlEditMode && gameStatus === 'IN_GAME' && !paused && !aimHoldMode) toggleAim();
+  if (event.detail === 0 && !controlEditMode && gameStatus === 'IN_GAME' && !paused) toggleAim();
 });
 const crouchModeSelect = $('#crouch-mode');
 crouchModeSelect.value = crouchMode;
@@ -3329,10 +3384,46 @@ mobileDashButton.addEventListener('click', event => {
   if (event.detail === 0 && !controlEditMode && gameStatus === 'IN_GAME' && !paused) mobileDashUntil = performance.now() + 160;
 });
 $('#room-corner-toggle').addEventListener('click', event => {
+  if (event.currentTarget.dataset.holdHandled === 'true') {
+    event.currentTarget.dataset.holdHandled = 'false';
+    return;
+  }
   const corner = $('#room-corner');
   const collapsed = corner.classList.toggle('collapsed');
   event.currentTarget.setAttribute('aria-expanded', String(!collapsed));
 });
+const roomCornerToggle = $('#room-corner-toggle');
+let heldScoreboardPointer = null;
+let scoreboardWasCollapsed = true;
+roomCornerToggle.addEventListener('pointerdown', event => {
+  if (!event.isPrimary || event.pointerType === 'mouse' || gameStatus !== 'IN_GAME') return;
+  event.preventDefault();
+  event.stopPropagation();
+  heldScoreboardPointer = event.pointerId;
+  scoreboardWasCollapsed = $('#room-corner').classList.contains('collapsed');
+  roomCornerToggle.dataset.holdHandled = 'true';
+  roomCornerToggle.setPointerCapture(event.pointerId);
+  $('#room-corner').classList.remove('collapsed');
+  $('#room-corner').classList.add('scoreboard-held');
+  const summary = $('#scoreboard-summary');
+  summary.textContent = $('#match-scores').textContent;
+  summary.hidden = false;
+  roomCornerToggle.setAttribute('aria-expanded', 'true');
+});
+function closeHeldScoreboard(event) {
+  if (heldScoreboardPointer === null || (event?.pointerId !== undefined && event.pointerId !== heldScoreboardPointer)) return;
+  heldScoreboardPointer = null;
+  const corner = $('#room-corner');
+  corner.classList.remove('scoreboard-held');
+  $('#scoreboard-summary').hidden = true;
+  if (scoreboardWasCollapsed) {
+    corner.classList.add('collapsed');
+    roomCornerToggle.setAttribute('aria-expanded', 'false');
+  }
+  roomCornerToggle.dataset.holdHandled = 'true';
+}
+for (const eventName of ['pointerup', 'pointercancel', 'lostpointercapture'])
+  roomCornerToggle.addEventListener(eventName, closeHeldScoreboard);
 $('#menu-fullscreen').addEventListener('click', toggleFullscreen);
 $('#match-fullscreen').addEventListener('click', toggleFullscreen);
 const mobileFullscreenButton = $('#mobile-fullscreen');
@@ -3350,10 +3441,10 @@ $('#minimap').addEventListener('pointerdown', event => { event.preventDefault();
 $('#minimap').addEventListener('dblclick', resetCamera);
 document.addEventListener('fullscreenchange', () => scheduleViewportLayout());
 document.addEventListener('webkitfullscreenchange', () => scheduleViewportLayout());
-window.addEventListener('orientationchange', () => { scheduleViewportLayout(true); updateRotateHint(); });
-screen.orientation?.addEventListener?.('change', () => { scheduleViewportLayout(true); updateRotateHint(); });
+window.addEventListener('orientationchange', () => { orientationLayoutPending = true; scheduleViewportLayout(); updateRotateHint(); });
+screen.orientation?.addEventListener?.('change', () => { orientationLayoutPending = true; scheduleViewportLayout(); updateRotateHint(); });
 window.addEventListener('touchmove', event => {
-  if (gameStatus === 'IN_GAME' && !event.target.closest?.('.pause-card, .control-editor-card')) event.preventDefault();
+  if (gameStatus === 'IN_GAME' && !event.target.closest?.('.pause-card')) event.preventDefault();
 }, { passive: false });
 document.addEventListener('pointerlockchange', () => { if (!document.pointerLockElement && aimMode && !prefersMobileRendering()) { aimMode = false; $('#aim-indicator').hidden = true; } });
 $('#copy-code').addEventListener('click', async () => {
@@ -3555,7 +3646,7 @@ function sendThrow() {
 const joystickElement = $('#mobile-joystick');
 joystickElement.addEventListener('pointerdown', event => {
   if (controlEditMode) return;
-  event.preventDefault();
+    event.preventDefault();
   event.stopPropagation();
   if (joystick.pointerId !== null) return;
   joystick.pointerId = event.pointerId;
@@ -3563,6 +3654,7 @@ joystickElement.addEventListener('pointerdown', event => {
   setJoystickFromPointer(event);
 });
 joystickElement.addEventListener('pointermove', event => {
+  if (controlEditMode) return;
   if (joystick.pointerId !== event.pointerId) return;
   event.preventDefault();
   event.stopPropagation();
@@ -3570,6 +3662,7 @@ joystickElement.addEventListener('pointermove', event => {
 });
 for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
   joystickElement.addEventListener(type, event => {
+    if (controlEditMode) { resetJoystick(); return; }
     if (joystick.pointerId !== null && event.pointerId !== joystick.pointerId) return;
     event.preventDefault();
     event.stopPropagation();
@@ -3580,7 +3673,7 @@ for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
 const mobileThrowButton = $('#mobile-throw');
 mobileThrowButton.addEventListener('pointerdown', event => {
   if (controlEditMode) return;
-  event.preventDefault();
+    event.preventDefault();
   event.stopPropagation();
   if (gameStatus !== 'IN_GAME' || mobileThrowHeld) return;
   unlockAudio();
@@ -3603,6 +3696,12 @@ window.addEventListener('keydown', event => {
   if (event.target instanceof HTMLElement && event.target.closest('input,select,textarea,button')) return;
   // Mobile and synthetic keyboard events may omit KeyboardEvent.key.
   const key = typeof event.key === 'string' ? event.key.toLowerCase() : '';
+  if (key === 'p' && gameStatus === 'IN_GAME' && !event.repeat) {
+    event.preventDefault();
+    paused = !paused;
+    $('#pause-menu').hidden = !paused;
+    return;
+  }
   if (key === 'escape' && gameStatus === 'IN_GAME') {
     if (aimMode) { aimMode = false; $('#aim-indicator').hidden = true; if (document.pointerLockElement) document.exitPointerLock(); }
     else { paused = !paused; $('#pause-menu').hidden = !paused; }
@@ -3710,9 +3809,12 @@ function setGraphicsPreset(nextPreset, automatic) {
   if (!validPresets.includes(nextPreset) || graphicsPreset === nextPreset) return;
   graphicsPreset = nextPreset;
   if (!automatic) belowFortyDuration = 0;
-  $('#graphics-quality').value = graphicsPreset;
+  document.querySelectorAll('[data-quality]').forEach(button => {
+    const selected = button.dataset.quality === graphicsPreset;
+    button.classList.toggle('active', selected);
+    button.setAttribute('aria-pressed', String(selected));
+  });
   safeStorageSet('snowmanGraphics', graphicsPreset);
-  document.querySelectorAll('[data-quality]').forEach(button => button.classList.toggle('active', button.dataset.quality === graphicsPreset));
   if (automatic) showQualityToast(`Performance is low. Graphics changed to ${graphicsPreset.toUpperCase()}.`);
   applyArenaGraphicsPreset();
   resizeRenderers();
@@ -3746,8 +3848,6 @@ function render(now) {
     const ownPlayer = players.get(myId);
     const bodyYaw = aimMode ? aimYawCache
       : moving ? Math.atan2(worldX, worldZ) : (ownPlayer?.yaw ?? inputYaw);
-    const arrow = (forward > 0.05 ? '↑' : forward < -0.05 ? '↓' : '') + (side > 0.05 ? '→' : side < -0.05 ? '←' : '');
-    $('#controls-calibration').textContent = `MOVE ${arrow || '·'} ${direction} · WORLD ${worldX.toFixed(2)}, ${worldZ.toFixed(2)}`;
     const crouch = crouchMode === 'toggle' ? crouchToggled : keys.has('c') || keys.has('control');
     const dash = keys.has('shift') || now < mobileDashUntil;
     send({ type: 'input', moveX: side, moveZ: forward, moveYaw: inputYaw, yaw: bodyYaw,
@@ -4039,21 +4139,11 @@ function resizeRenderers() {
   renderer.shadowMap.autoUpdate = false;
   renderer.shadowMap.needsUpdate = shadowsEnabled;
   sun.castShadow = shadowsEnabled;
-  const pixelRatio = Math.min(window.devicePixelRatio || 1, graphicsPreset === 'low' ? 1.5 : 2);
-  renderer.setPixelRatio(pixelRatio);
-  previewRenderer.setPixelRatio(pixelRatio);
-  const qualityBase = graphicsPreset === 'low' ? 0.42 : graphicsPreset === 'high' ? 0.82 : 0.62;
-  const viewport = root.getBoundingClientRect();
-  const viewportWidth = Math.max(1, viewport.width);
-  const viewportHeight = Math.max(1, viewport.height);
-  renderer.setSize(Math.max(1, Math.round(viewportWidth * qualityBase)), Math.max(1, Math.round(viewportHeight * qualityBase)), false);
-  camera.aspect = viewportWidth / viewportHeight;
-  camera.updateProjectionMatrix();
+  const canvas = renderer.domElement;
+  resize3D(renderer, camera, canvas);
   const bounds = previewCanvas.getBoundingClientRect();
   if (bounds.width && bounds.height) {
-    previewRenderer.setSize(Math.max(1, Math.round(bounds.width)), Math.max(1, Math.round(bounds.height)), false);
-    previewCamera.aspect = bounds.width / bounds.height;
-    previewCamera.updateProjectionMatrix();
+    resize3D(previewRenderer, previewCamera, previewCanvas);
     fitPreviewCamera();
   }
   updateRotateHint();
@@ -4063,7 +4153,7 @@ function checkHudOverlaps() {
   const selectors = ['#minimap-wrap', '#match-hud', '#room-corner', '#match-fullscreen', '#desktop-pause', '#mobile-leave',
     '#mobile-joystick', '#mobile-throw', '#mobile-aim', '#mobile-crouch', '#mobile-dash'];
   const visible = selectors.map(selector => document.querySelector(selector)).filter(element => {
-    if (!element || element.hidden || element.classList.contains('control-hidden')) return false;
+    if (!element || element.hidden) return false;
     const style = getComputedStyle(element), rect = element.getBoundingClientRect();
     return style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0;
   });
@@ -4135,4 +4225,5 @@ document.addEventListener('visibilitychange', () => {
 });
 new ResizeObserver(resizeRenderers).observe($('#preview-canvas'));
 new ResizeObserver(resizeRenderers).observe(root);
+new ResizeObserver(resizeRenderers).observe(renderer.domElement);
 resizeRenderers();

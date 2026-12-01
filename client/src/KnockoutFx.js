@@ -190,7 +190,7 @@ export class KnockoutFx {
       }
     } else {
       const materials = Array.isArray(source.material) ? source.material : [source.material];
-      sourceMaterial = materials.find(material => material?.isMaterial && material.color
+      sourceMaterial = materials.find(material => material?.isMaterial && material.color?.isColor
         && typeof material.clone === 'function');
       if (!sourceMaterial) {
         sourceMaterial = this.fallbackMaterials.get(DEBRIS_FALLBACK_COLOR);
@@ -209,6 +209,7 @@ export class KnockoutFx {
       this.allocated++;
     }
     piece.mesh.geometry = source.geometry;
+    if (!sourceMaterial?.isMaterial) return null;
     piece.material.copy(sourceMaterial);
     piece.material.transparent = true;
     piece.material.depthWrite = false;

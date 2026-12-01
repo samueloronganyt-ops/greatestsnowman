@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { SnowmanAnimator } from './SnowmanAnimator.js';
 import { TITLE_ANIMATION_CONFIG as CONFIG } from './TitleAnimationConfig.js';
 import { TitleIdleDirector } from './TitleIdleDirector.js';
+import { resize3D } from './Resize3D.js';
 
 /** A disposable, low-cost renderer for the title snowman, separate from the match scene. */
 export class TitleSceneRenderer {
@@ -42,6 +43,8 @@ export class TitleSceneRenderer {
     };
     this.canvas.addEventListener('click', this.handleClick);
     this.canvas.addEventListener('webglcontextlost', this.handleContextLost);
+    this.resizeObserver = new ResizeObserver(this.handleResize);
+    this.resizeObserver.observe(this.canvas);
     window.addEventListener('resize', this.handleResize);
     window.addEventListener('orientationchange', this.handleViewportResize);
     document.addEventListener('fullscreenchange', this.handleViewportResize);
@@ -238,12 +241,7 @@ export class TitleSceneRenderer {
 
   resize() {
     if (!this.renderer || !this.camera) return;
-    const bounds = this.canvas.getBoundingClientRect();
-    const width = Math.max(1, Math.round(bounds.width));
-    const height = Math.max(1, Math.round(bounds.height));
-    this.renderer.setSize(width, height, false);
-    this.camera.aspect = width / height;
-    this.camera.updateProjectionMatrix();
+    resize3D(this.renderer, this.camera, this.canvas);
     if (!this.group) return;
     this.group.updateMatrixWorld(true);
     const bounds3d = new THREE.Box3();
