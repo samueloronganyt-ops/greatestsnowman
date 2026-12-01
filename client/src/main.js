@@ -650,13 +650,13 @@ scene.add(sun);
 
 const snowfallPositions = new Float32Array(90 * 3);
 for (let i = 0; i < 90; i++) {
-  snowfallPositions[i * 3] = (Math.random() - 0.5) * CHRISTMAS_ARENA.worldWidth;
+  snowfallPositions[i * 3] = (Math.random() - 0.5) * 42;
   snowfallPositions[i * 3 + 1] = Math.random() * 18;
-  snowfallPositions[i * 3 + 2] = (Math.random() - 0.5) * CHRISTMAS_ARENA.worldDepth;
+  snowfallPositions[i * 3 + 2] = (Math.random() - 0.5) * 34;
 }
 const snowfallGeometry = new THREE.BufferGeometry();
 snowfallGeometry.setAttribute('position', new THREE.BufferAttribute(snowfallPositions, 3));
-const snowfall = new THREE.Points(snowfallGeometry, new THREE.PointsMaterial({ color: '#f4fcff', size: 0.2, transparent: true, opacity: 0.72, depthWrite: false }));
+const snowfall = new THREE.Points(snowfallGeometry, new THREE.PointsMaterial({ color: '#f4fcff', size: 0.15, transparent: true, opacity: 0.56, depthWrite: false }));
 scene.add(snowfall);
 let previousSnowCenter = { x: 0, z: 0 };
 
@@ -799,6 +799,99 @@ function addWreath(prop) {
     const loop = new THREE.Mesh(new THREE.SphereGeometry(0.34, 6, 4), red);
     loop.position.set(side * 0.34, 1.27, 0.04); loop.scale.set(1, 0.55, 0.32); group.add(loop);
   }
+  const berries = new THREE.InstancedMesh(new THREE.SphereGeometry(0.13, 6, 5), red, 3);
+  [[-0.42, 1.37], [0, 1.48], [0.42, 1.37]].forEach(([x, y], index) =>
+    setInstance(berries, index, x, y, 0.18, 1, 1, 0.8));
+  berries.instanceMatrix.needsUpdate = true; group.add(berries);
+  const bell = new THREE.Mesh(new THREE.SphereGeometry(0.16, 6, 5),
+    new THREE.MeshStandardMaterial({ color: '#f3c95e', metalness: 0.22, roughness: 0.48 }));
+  bell.position.set(0, 0.91, 0.09); group.add(bell);
+  arenaGroup.add(group);
+}
+
+function addChristmasTree(prop) {
+  const group = new THREE.Group();
+  group.position.set(prop.x, 0, prop.z);
+  group.scale.setScalar(prop.scale || 1);
+
+  const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.38, 2.3, 7),
+    new THREE.MeshStandardMaterial({ color: '#68432f', roughness: 1 }));
+  trunk.position.y = 1.08;
+  trunk.castShadow = true;
+  group.add(trunk);
+
+  const tiers = [
+    { radius: 2.55, height: 3.1, y: 1.7 },
+    { radius: 2.05, height: 2.8, y: 3.35 },
+    { radius: 1.55, height: 2.45, y: 4.95 },
+    { radius: 1.08, height: 2.1, y: 6.45 }
+  ];
+  const foliage = new THREE.InstancedMesh(new THREE.ConeGeometry(1, 1, 7),
+    new THREE.MeshStandardMaterial({ color: '#176345', roughness: 1, flatShading: true }), tiers.length);
+  const snowCaps = new THREE.InstancedMesh(new THREE.ConeGeometry(1, 1, 7),
+    new THREE.MeshStandardMaterial({ color: '#e8f5ff', roughness: 1, flatShading: true }), tiers.length);
+  tiers.forEach((tier, index) => {
+    setInstance(foliage, index, 0, tier.y, 0, tier.radius, tier.height, tier.radius);
+    setInstance(snowCaps, index, 0, tier.y + tier.height * 0.26, 0,
+      tier.radius * 0.78, 0.48, tier.radius * 0.78);
+  });
+  foliage.instanceMatrix.needsUpdate = true;
+  snowCaps.instanceMatrix.needsUpdate = true;
+  foliage.castShadow = snowCaps.castShadow = true;
+  group.add(foliage, snowCaps);
+
+  const ornamentColors = ['#d82e47', '#f4c64e', '#2c75d6', '#56bd66'];
+  const ornamentPositions = [];
+  tiers.forEach((tier, tierIndex) => {
+    const count = 5 - tierIndex;
+    for (let i = 0; i < count; i++) {
+      const angle = (i / count) * Math.PI * 2 + tierIndex * 0.42;
+      const radius = tier.radius * 0.58;
+      ornamentPositions.push({
+        x: Math.cos(angle) * radius,
+        y: tier.y - tier.height * 0.12,
+        z: Math.sin(angle) * radius,
+        color: ornamentColors[(i + tierIndex) % ornamentColors.length]
+      });
+    }
+  });
+  const ornaments = new THREE.InstancedMesh(new THREE.SphereGeometry(0.14, 6, 4),
+    new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.34, metalness: 0.08 }), ornamentPositions.length);
+  ornamentPositions.forEach((item, index) => setInstance(ornaments, index, item.x, item.y, item.z,
+    1, 1, 1, item.color));
+  ornaments.instanceMatrix.needsUpdate = true;
+  if (ornaments.instanceColor) ornaments.instanceColor.needsUpdate = true;
+  group.add(ornaments);
+
+  const lightCount = 24;
+  const lights = new THREE.InstancedMesh(new THREE.SphereGeometry(0.09, 5, 4),
+    new THREE.MeshStandardMaterial({ color: '#ffffff', emissive: '#ffffff', emissiveIntensity: 0.85, roughness: 0.3 }), lightCount);
+  const lightColors = ['#ffd064', '#ffe8aa', '#f4c85d', '#df4853', '#f6d477', '#4d9b69'];
+  for (let i = 0; i < lightCount; i++) {
+    const y = 0.75 + i * 0.275;
+    const angle = i * 2.38;
+    const radius = Math.max(0.48, 2.45 * (1 - y / 8.2));
+    setInstance(lights, i, Math.cos(angle) * radius, y, Math.sin(angle) * radius,
+      1, 1, 1, lightColors[i % lightColors.length]);
+  }
+  lights.instanceMatrix.needsUpdate = true;
+  if (lights.instanceColor) lights.instanceColor.needsUpdate = true;
+  group.add(lights);
+
+  const starShape = new THREE.Shape();
+  for (let i = 0; i < 10; i++) {
+    const angle = Math.PI / 2 + i * Math.PI / 5;
+    const radius = i % 2 === 0 ? 0.62 : 0.28;
+    const x = Math.cos(angle) * radius, y = Math.sin(angle) * radius;
+    if (i === 0) starShape.moveTo(x, y); else starShape.lineTo(x, y);
+  }
+  starShape.closePath();
+  const star = new THREE.Mesh(new THREE.ExtrudeGeometry(starShape, {
+    depth: 0.12, bevelEnabled: true, bevelSegments: 1, steps: 1, bevelSize: 0.035, bevelThickness: 0.035
+  }), new THREE.MeshStandardMaterial({ color: '#ffd052', emissive: '#d68618', emissiveIntensity: 0.35, roughness: 0.45 }));
+  star.position.y = 7.75;
+  star.castShadow = true;
+  group.add(star);
   arenaGroup.add(group);
 }
 
@@ -814,13 +907,17 @@ function addSmallDecorations(arena) {
     const snowMeshes = greens.map((_, level) => new THREE.InstancedMesh(
       new THREE.ConeGeometry(1, 1, 6), new THREE.MeshStandardMaterial({ color: '#e6f4ff', roughness: 1, flatShading: true }), pines.length));
     pines.forEach((prop, index) => {
-      const s = prop.scale;
+      const s = prop.scale * 1.45;
+      const yaw = Number(prop.rotation) || 0;
       setInstance(trunkMesh, index, prop.x, 0.75 * s, prop.z, 0.38 * s, 1.5 * s, 0.38 * s);
       foliageMeshes.forEach((mesh, level) => {
         const size = (2.8 - level * 0.38) * s;
-        setInstance(mesh, index, prop.x, (2.0 + level * 1.75) * s, prop.z, size, 2.4 * s, size);
+        const drift = level * 0.12 * s;
+        const x = prop.x + Math.sin(yaw + level * 1.7) * drift;
+        const z = prop.z + Math.cos(yaw + level * 1.7) * drift;
+        setInstance(mesh, index, x, (2.0 + level * 1.75) * s, z, size, 2.4 * s, size);
         const cap = snowMeshes[level];
-        setInstance(cap, index, prop.x, (2.83 + level * 1.75) * s, prop.z, size * 0.76, 0.7 * s, size * 0.76);
+        setInstance(cap, index, x, (2.83 + level * 1.75) * s, z, size * 0.76, 0.7 * s, size * 0.76);
       });
     });
     for (const mesh of [trunkMesh, ...foliageMeshes, ...snowMeshes]) {
@@ -830,6 +927,7 @@ function addSmallDecorations(arena) {
 
   for (const prop of decorations) {
     if (prop.type === 'pine') continue;
+    if (prop.type === 'christmas-tree') { addChristmasTree(prop); continue; }
     if (prop.type === 'snowman-statue') { addStatue(prop.x, prop.z, 0.84, prop.color || '#f2f9ff', true); continue; }
     if (prop.type === 'snowman-statue-small') { addStatue(prop.x, prop.z, 0.7 * prop.scale, '#eff8ff'); continue; }
     if (prop.type === 'wreath') { addWreath(prop); continue; }
@@ -839,26 +937,49 @@ function addSmallDecorations(arena) {
     if (prop.type === 'candy-cane') {
       const white = new THREE.MeshStandardMaterial({ color: '#fff9ef', roughness: 0.62 });
       const red = new THREE.MeshStandardMaterial({ color: '#d93951', roughness: 0.62 });
-      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.26, 3.0, 8), white);
-      pole.position.y = 1.45; group.add(pole);
-      const stripes = new THREE.InstancedMesh(new THREE.TorusGeometry(0.25, 0.07, 5, 9), red, 5);
-      for (let i = 0; i < 5; i++) {
-        const transform = new THREE.Matrix4().compose(new THREE.Vector3(0, 0.35 + i * 0.48, 0),
-          new THREE.Quaternion().setFromEuler(new THREE.Euler(Math.PI / 2, 0, 0)), new THREE.Vector3(1, 1, 1));
-        stripes.setMatrixAt(i, transform);
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.26, 2.75, 8), white);
+      pole.position.y = 1.34; group.add(pole);
+      const stripePoints = [];
+      for (let i = 0; i <= 72; i++) {
+        const t = i / 72, angle = t * Math.PI * 2 * 5.2;
+        stripePoints.push(new THREE.Vector3(Math.cos(angle) * 0.255, 0.18 + t * 2.35, Math.sin(angle) * 0.255));
       }
-      stripes.instanceMatrix.needsUpdate = true; group.add(stripes);
-      const hook = new THREE.Mesh(new THREE.TorusGeometry(0.4, 0.24, 6, 10, Math.PI), white);
-      hook.position.set(0.22, 2.94, 0); hook.rotation.z = Math.PI; group.add(hook);
+      const spiral = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(stripePoints), 72, 0.075, 5, false), red);
+      group.add(spiral);
+      const hook = new THREE.Mesh(new THREE.TorusGeometry(0.38, 0.22, 6, 10, Math.PI), white);
+      hook.position.set(0.2, 2.8, 0); hook.rotation.z = Math.PI; group.add(hook);
+      const hookStripe = new THREE.Mesh(new THREE.TorusGeometry(0.38, 0.075, 5, 10, Math.PI * 0.62), red);
+      hookStripe.position.copy(hook.position); hookStripe.rotation.z = Math.PI + 0.25; group.add(hookStripe);
     } else if (prop.type === 'gift-stack') {
-      const colors = ['#c83a4c', '#238675', '#315eb2'];
-      for (let i = 0; i < 3; i++) {
-        const size = 0.9 - (i % 2) * 0.1;
-        const gift = new THREE.Mesh(new THREE.BoxGeometry(size, size, size), new THREE.MeshStandardMaterial({ color: colors[i], roughness: 0.8 }));
-        gift.position.set((i - 1) * 0.48, size * 0.5 + (i === 2 ? 0.82 : 0), (i % 2) * 0.2);
-        group.add(gift);
-        const ribbon = new THREE.Mesh(new THREE.BoxGeometry(0.12, size + 0.02, size + 0.02), new THREE.MeshStandardMaterial({ color: '#f6cf68', roughness: 0.55 }));
-        ribbon.position.copy(gift.position); group.add(ribbon);
+      const wraps = ['#bd3545', '#19795c', '#315eb2'];
+      const ribbons = ['#f4d06d', '#f4eee0', '#f3c75e'];
+      const sizes = [[0.9, 0.72, 0.72], [0.7, 0.64, 0.66], [0.56, 0.52, 0.56]];
+      const variation = (prop.x > 0 ? 1 : 0) + (prop.z > 0 ? 2 : 0);
+      for (let i = 0; i < sizes.length; i++) {
+        const giftIndex = (i + variation) % sizes.length;
+        const [width, height, depth] = sizes[giftIndex];
+        const x = (i - 1) * 0.52, z = i === 1 ? -0.08 : 0.2;
+        const centerY = height / 2 + (i === 2 ? 0.74 : 0);
+        const gift = new THREE.Mesh(new THREE.BoxGeometry(width, height, depth),
+          new THREE.MeshStandardMaterial({ color: wraps[giftIndex], roughness: 0.78 }));
+        gift.position.set(x, centerY, z); gift.castShadow = true; group.add(gift);
+        const ribbonMaterial = new THREE.MeshStandardMaterial({ color: ribbons[giftIndex], roughness: 0.48, metalness: 0.04 });
+        const frontRibbon = new THREE.Mesh(new THREE.BoxGeometry(width + 0.012, height + 0.016, 0.105), ribbonMaterial);
+        frontRibbon.position.copy(gift.position); group.add(frontRibbon);
+        const crossRibbon = new THREE.Mesh(new THREE.BoxGeometry(0.105, height + 0.02, depth + 0.014), ribbonMaterial);
+        crossRibbon.position.copy(gift.position); group.add(crossRibbon);
+        const lid = new THREE.Mesh(new THREE.BoxGeometry(width + 0.045, 0.085, depth + 0.045),
+          new THREE.MeshStandardMaterial({ color: wraps[i], roughness: 0.72 }));
+        lid.position.set(x, centerY + height * 0.48, z); group.add(lid);
+        const bow = new THREE.Mesh(new THREE.TorusGeometry(width * 0.13, 0.045, 5, 9), ribbonMaterial);
+        bow.position.set(x, centerY + height * 0.58, z); bow.scale.set(1.2, 0.7, 0.75); group.add(bow);
+        const knot = new THREE.Mesh(new THREE.SphereGeometry(0.07, 5, 4), ribbonMaterial);
+        knot.position.copy(bow.position); group.add(knot);
+        if (i === 0) {
+          const snow = new THREE.Mesh(new THREE.BoxGeometry(width * 0.88, 0.055, depth * 0.82),
+            new THREE.MeshStandardMaterial({ color: '#f1f7ff', roughness: 1 }));
+          snow.position.set(x, centerY + height * 0.52, z); group.add(snow);
+        }
       }
     } else if (prop.type === 'snow-pile') {
       const pile = new THREE.Mesh(new THREE.SphereGeometry(1, 7, 5), new THREE.MeshStandardMaterial({ color: '#edf7ff', roughness: 1 }));
@@ -866,29 +987,6 @@ function addSmallDecorations(arena) {
     }
     arenaGroup.add(group);
   }
-}
-
-function addIceStacks(arena) {
-  const stacks = arena.walls.filter(wall => wall.type === 'ICE_BLOCK');
-  if (!stacks.length) return;
-  const cube = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1),
-    new THREE.MeshStandardMaterial({ color: '#a6e6ff', roughness: 0.18, metalness: 0.05,
-      emissive: '#327fa8', emissiveIntensity: 0.1, transparent: true, opacity: 0.88 }), stacks.length * 5);
-  let index = 0;
-  for (const stack of stacks) {
-    const blocks = [
-      [-1.5, -0.75, 0.825, 3, 1.65, 3], [1.5, -0.75, 0.825, 3, 1.65, 3],
-      [0, 1.5, 0.825, 3, 1.65, 3], [-0.7, -0.2, 2.475, 2.6, 1.65, 2.6],
-      [0.8, 0.45, 2.475, 2.6, 1.65, 2.6]
-    ];
-    for (const [dx, dz, y, sx, sy, sz] of blocks) {
-      setInstance(cube, index++, stack.x + dx, y, stack.z + dz, sx, sy, sz,
-        index % 3 === 0 ? '#c7f3ff' : '#8fd4f2');
-    }
-  }
-  cube.instanceMatrix.needsUpdate = true;
-  if (cube.instanceColor) cube.instanceColor.needsUpdate = true;
-  arenaGroup.add(cube);
 }
 
 function makeSnowCapGeometry() {
@@ -927,7 +1025,7 @@ function addWallsAndChristmasLights(arena) {
     arenaGroup.add(mesh); cameraObstacles.push(mesh); wallMeshes.push(mesh);
   }
 
-  const capWalls = stoneWalls;
+  const capWalls = [...stoneWalls, ...iceWalls];
   if (capWalls.length) {
     const caps = new THREE.InstancedMesh(makeSnowCapGeometry(), snowMaterial, capWalls.length);
     capWalls.forEach((wall, index) => setInstance(caps, index, wall.x, wall.height + 0.06, wall.z,
@@ -935,41 +1033,57 @@ function addWallsAndChristmasLights(arena) {
     caps.instanceMatrix.needsUpdate = true; arenaGroup.add(caps);
   }
 
-  const bulbColors = ['#f44f55', '#36e390', '#ffe16a', '#56b9ff', '#ff8bd3'];
+  // Warm white and gold lead; red and green are occasional accents.
+  const bulbColors = ['#fff1c2', '#ffd36b', '#ffe8ad', '#d94b53', '#f6d477', '#4d9b69'];
   const bulbPoints = [], cableVertices = [], phases = [], baseColors = [];
   for (const wall of arena.walls) {
     if (!['PERIMETER', 'BARRIER', 'SIDE_POST'].includes(wall.type)) continue;
+    // Leave breathing room: alternate perimeter spans and light selected path cover only.
+    const perimeterIndex = Number(wall.id.match(/^perimeter-[hv]-[^-]+-(\d+)$/)?.[1]);
+    const isPerimeterCornerOrGate = wall.type === 'PERIMETER'
+      && (perimeterIndex === 0 || perimeterIndex % 2 === 0
+        || (wall.width >= wall.depth && Math.abs(wall.x) < arena.worldWidth * 0.2));
+    const isPathCover = wall.type === 'BARRIER' && wall.id.startsWith('spawn-guard');
+    if (!isPerimeterCornerOrGate && !isPathCover) continue;
     const horizontal = wall.width >= wall.depth;
     const length = horizontal ? wall.width : wall.depth;
-    const count = Math.max(4, Math.floor(length / 1.55));
+    const count = Math.max(4, Math.floor(length / 1.75));
     const frontSign = horizontal ? (wall.z <= 0 ? 1 : -1) : (wall.x <= 0 ? 1 : -1);
     let previous = null;
     for (let step = 0; step <= count; step++) {
       const t = step / count;
       const along = (t - 0.5) * length;
-      const sag = 0.32 * Math.sin(Math.PI * t);
+      const sag = 0.16 * Math.sin(Math.PI * t);
       const x = horizontal ? wall.x + along : wall.x + frontSign * (wall.width / 2 + 0.06);
       const z = horizontal ? wall.z + frontSign * (wall.depth / 2 + 0.06) : wall.z + along;
       const y = wall.height * 0.76 - sag;
       const point = { x, y, z };
       if (previous) cableVertices.push(previous.x, previous.y, previous.z, x, y, z);
       previous = point;
-      if (step === count || step % 2 !== 0) continue;
+      if (step === count) continue;
       const colorIndex = bulbPoints.length % bulbColors.length;
       bulbPoints.push(point); phases.push(bulbPoints.length % 4);
       baseColors.push(new THREE.Color(bulbColors[colorIndex]));
     }
   }
   if (bulbPoints.length) {
+    const glow = new THREE.InstancedMesh(new THREE.SphereGeometry(0.28, 6, 4),
+      new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.16,
+        blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false }), bulbPoints.length);
     const bulbs = new THREE.InstancedMesh(new THREE.SphereGeometry(0.14, 6, 4),
-      new THREE.MeshBasicMaterial({ color: '#ffffff', vertexColors: true }), bulbPoints.length);
-    bulbPoints.forEach((point, index) => setInstance(bulbs, index, point.x, point.y, point.z, 1, 1, 1, baseColors[index]));
+      new THREE.MeshBasicMaterial({ color: '#ffffff', toneMapped: false }), bulbPoints.length);
+    bulbPoints.forEach((point, index) => {
+      setInstance(glow, index, point.x, point.y, point.z, 1, 1, 1, baseColors[index]);
+      setInstance(bulbs, index, point.x, point.y, point.z, 1, 1, 1, baseColors[index]);
+    });
+    glow.renderOrder = 1; bulbs.renderOrder = 2;
+    glow.instanceMatrix.needsUpdate = true; if (glow.instanceColor) glow.instanceColor.needsUpdate = true;
     bulbs.instanceMatrix.needsUpdate = true; if (bulbs.instanceColor) bulbs.instanceColor.needsUpdate = true;
-    arenaGroup.add(bulbs);
+    arenaGroup.add(glow, bulbs);
     const lineGeometry = new THREE.BufferGeometry();
     lineGeometry.setAttribute('position', new THREE.Float32BufferAttribute(cableVertices, 3));
-    arenaGroup.add(new THREE.LineSegments(lineGeometry, new THREE.LineBasicMaterial({ color: '#56637d', transparent: true, opacity: 0.75 })));
-    arenaBulbState = { mesh: bulbs, phases, colors: baseColors };
+    arenaGroup.add(new THREE.LineSegments(lineGeometry, new THREE.LineBasicMaterial({ color: '#59452f', transparent: true, opacity: 0.9 })));
+    arenaBulbState = { mesh: bulbs, glow, phases, colors: baseColors };
   }
 
   const pillars = arena.walls.filter(wall => wall.type === 'PILLAR' && wall.lantern);
@@ -978,11 +1092,21 @@ function addWallsAndChristmasLights(arena) {
       new THREE.MeshStandardMaterial({ color: '#ffd46e', emissive: '#f2a628', emissiveIntensity: 1.2, roughness: 0.45 }), pillars.length);
     pillars.forEach((wall, index) => setInstance(lanterns, index, wall.x, wall.height + 0.48, wall.z, 1, 1, 1));
     lanterns.instanceMatrix.needsUpdate = true; arenaGroup.add(lanterns);
-    const pointPillars = pillars.filter(wall => (Math.abs(wall.x) > arena.worldWidth * 0.45 && Math.abs(wall.z) > arena.worldDepth * 0.4)
-      || Math.abs(wall.x) < 0.1 || Math.abs(wall.z) < 0.1).slice(0, 8);
+    const cornerPillars = pillars.filter(wall => Math.abs(wall.x) > arena.worldWidth * 0.4
+      && Math.abs(wall.z) > arena.worldDepth * 0.34).slice(0, 4);
+    const spawnPillars = (arena.pads || []).map(pad => pillars.reduce((nearest, wall) =>
+      Math.hypot(wall.x - pad.x, wall.z - pad.z) < Math.hypot(nearest.x - pad.x, nearest.z - pad.z) ? wall : nearest, pillars[0]));
+    const pointPillars = [...new Set([...cornerPillars, ...spawnPillars])].slice(0, 6);
     for (const wall of pointPillars) {
-      const light = new THREE.PointLight('#ffc75e', 1.2, 18, 2);
+      const isSpawnLantern = spawnPillars.includes(wall);
+      const light = new THREE.PointLight('#ffd18a', isSpawnLantern ? 0.58 : 0.82, isSpawnLantern ? 13 : 17, 2);
       light.position.set(wall.x, wall.height + 0.95, wall.z);
+      scene.add(light); arenaPointLights.push(light);
+    }
+    const landmark = (arena.props || []).find(prop => prop.type === 'christmas-tree');
+    if (landmark) {
+      const light = new THREE.PointLight('#ffc86b', 1.15, 22, 2);
+      light.position.set(landmark.x, 7.5 * (landmark.scale || 1), landmark.z);
       scene.add(light); arenaPointLights.push(light);
     }
   }
@@ -1010,15 +1134,24 @@ function addSpawnPads(arena) {
 function addGroundTracks(arena) {
   const pathMaterial = new THREE.MeshBasicMaterial({ color: '#a5b8df', transparent: true,
     opacity: 0.13, depthWrite: false, side: THREE.DoubleSide });
+  const softTrackMaterial = new THREE.MeshBasicMaterial({ color: '#91a9d5', transparent: true,
+    opacity: 0.07, depthWrite: false, side: THREE.DoubleSide });
   const printMaterial = new THREE.MeshBasicMaterial({ color: '#91a9d5', transparent: true,
     opacity: 0.2, depthWrite: false, side: THREE.DoubleSide });
   for (const pad of arena.pads) {
     const towardCenter = pad.z < arena.island.z ? 1 : -1;
     const pathLength = Math.max(0, Math.abs(pad.z - arena.island.z) - arena.island.radius - pad.depth / 2);
-    const path = new THREE.Mesh(new THREE.PlaneGeometry(2.7, pathLength), pathMaterial);
+    const path = new THREE.Mesh(new THREE.PlaneGeometry(3.2, pathLength), pathMaterial);
     path.rotation.x = -Math.PI / 2;
     path.position.set(pad.x, 0.015, pad.z + towardCenter * (pad.depth / 2 + pathLength / 2));
     arenaGroup.add(path);
+    for (const side of [-1, 1]) {
+      const track = new THREE.Mesh(new THREE.PlaneGeometry(0.22, pathLength * 0.82), softTrackMaterial);
+      track.rotation.x = -Math.PI / 2;
+      track.position.set(pad.x + side * 0.48, 0.018,
+        pad.z + towardCenter * (pad.depth / 2 + pathLength / 2));
+      arenaGroup.add(track);
+    }
     for (let step = 0; step < 3; step++) for (const side of [-1, 1]) {
       const print = new THREE.Mesh(new THREE.PlaneGeometry(0.24, 0.36), printMaterial);
       print.rotation.x = -Math.PI / 2;
@@ -1075,7 +1208,6 @@ function renderArena(arena) {
   }
 
   addWallsAndChristmasLights(arena);
-  addIceStacks(arena);
   addSpawnPads(arena);
   addGroundTracks(arena);
   addSmallDecorations(arena);
@@ -1096,7 +1228,10 @@ function renderArena(arena) {
 function applyArenaGraphicsPreset() {
   const low = graphicsPreset === 'low';
   if (arenaBackgroundGroup) arenaBackgroundGroup.visible = !low;
-  if (arenaBulbState) arenaBulbState.mesh.visible = !low;
+  if (arenaBulbState) {
+    arenaBulbState.mesh.visible = !low;
+    arenaBulbState.glow.visible = !low;
+  }
   arenaPointLights.forEach(light => { light.visible = !low; });
   sun.castShadow = !low && !prefersMobileRendering();
   renderer.shadowMap.enabled = !low && !prefersMobileRendering();
@@ -1114,10 +1249,13 @@ function updateArenaVisualEffects(now) {
   arenaBulbUpdateAt = now;
   for (let i = 0; i < arenaBulbState.colors.length; i++) {
     const phase = arenaBulbState.phases[i];
-    const brightness = 0.54 + (Math.sin(now * 0.004 + phase * Math.PI / 2) + 1) * 0.22;
-    arenaBulbState.mesh.setColorAt(i, arenaBulbState.colors[i].clone().multiplyScalar(brightness));
+    const brightness = 0.88 + (Math.sin(now * 0.004 + phase * Math.PI / 2) + 1) * 0.06;
+    const color = arenaBulbState.colors[i].clone().multiplyScalar(brightness);
+    arenaBulbState.mesh.setColorAt(i, color);
+    arenaBulbState.glow.setColorAt(i, color);
   }
   if (arenaBulbState.mesh.instanceColor) arenaBulbState.mesh.instanceColor.needsUpdate = true;
+  if (arenaBulbState.glow.instanceColor) arenaBulbState.glow.instanceColor.needsUpdate = true;
 }
 
 renderArena(CHRISTMAS_ARENA);
@@ -1268,9 +1406,18 @@ function makeSnowman(color = '#69a9e8', look = {}) {
         hatPivot.add(spike);
       }
     } else {
+      const brim = new THREE.Mesh(sharedSnowmanGeometry(new THREE.CylinderGeometry(headRadius * 0.98, headRadius * 0.98,
+        headRadius * 0.12, 8)), accent);
+      brim.position.y = headRadius * 0.02;
+      hatPivot.add(brim);
       const hat = new THREE.Mesh(sharedSnowmanGeometry(new THREE.CylinderGeometry(headRadius * 0.62, headRadius * 0.86, headRadius * 0.96, 6)), accent);
       hat.position.y = headRadius * 0.45;
       hatPivot.add(hat);
+      const bandMaterial = sharedSnowmanMaterial('hat-band-holiday', () => new THREE.MeshStandardMaterial({ color: '#b93343', roughness: 0.58 }));
+      const hatBand = new THREE.Mesh(sharedSnowmanGeometry(new THREE.TorusGeometry(headRadius * 0.75, headRadius * 0.085, 4, 8)), bandMaterial);
+      hatBand.position.y = headRadius * 0.2;
+      hatBand.rotation.x = Math.PI / 2;
+      hatPivot.add(hatBand);
     }
   }
 
@@ -2100,25 +2247,35 @@ function updatePowerUps(list = []) {
     if (active.has(id)) { item.removingAt = 0; continue; }
     if (!item.removingAt) { item.removingAt = performance.now(); spawnGiftBurst(item.group.position, item.color); }
   }
-  const colors = { SPEED: '#ef5364', STRONG: '#57c985', SHIELD: '#55b9f5', HEAL: '#f2c14f', TRIPLE_SNOWBALL: '#7700ff' };
-  const symbols = { SPEED: 'SPEED!', STRONG: 'TOUGH!', SHIELD: 'SHIELD!', HEAL: 'REGEN!', TRIPLE_SNOWBALL: 'TRIPPLE SNOWBALL!' };
+  const colors = { SPEED: '#e94e5e', STRONG: '#35a875', SHIELD: '#428bd0', HEAL: '#e8ae37', TRIPLE_SNOWBALL: '#793db5' };
+  const ribbonColors = { SPEED: '#fff0d0', STRONG: '#f5e6b4', SHIELD: '#effaff', HEAL: '#fff0b0', TRIPLE_SNOWBALL: '#f2d5ff' };
+  const readableGiftSymbols = { SPEED: 'S', STRONG: 'T', SHIELD: 'O', HEAL: '+', TRIPLE_SNOWBALL: '3' };
+  const symbols = { SPEED: '↗', STRONG: '★', SHIELD: '◆', HEAL: '+', TRIPLE_SNOWBALL: '3' };
   for (const pickup of list) {
     if (powerUpMeshes.has(pickup.id)) continue;
     const group = new THREE.Group();
     const color = colors[pickup.type] || '#ffffff';
-    const wrapper = new THREE.MeshStandardMaterial({ color, roughness: 0.44, metalness: 0.04 });
-    const ribbon = new THREE.MeshStandardMaterial({ color: '#fff1cb', emissive: color, emissiveIntensity: 0.16, roughness: 0.28 });
+    const gift = new THREE.Group();
+    const giftSeed = String(pickup.id).split('').reduce((sum, char) => sum + char.charCodeAt(0), 0);
+    const giftScale = pickup.rarity === 'LEGENDARY' ? 1.16 : 0.88 + (giftSeed % 4) * 0.07;
+    gift.scale.setScalar(giftScale);
+    const wrapper = new THREE.MeshStandardMaterial({ color, roughness: 0.48, metalness: 0.025 });
+    const ribbon = new THREE.MeshStandardMaterial({ color: ribbonColors[pickup.type] || '#fff1cb', emissive: color, emissiveIntensity: 0.12, roughness: 0.32 });
     const base = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.58, 0.78), wrapper);
     base.position.y = 0.38; base.castShadow = true; base.receiveShadow = true;
-    const lidPivot = new THREE.Group(); lidPivot.position.set(0, 0.68, -0.38); group.add(lidPivot);
+    const lidPivot = new THREE.Group(); lidPivot.position.set(0, 0.68, -0.38); gift.add(lidPivot);
     const lid = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.18, 0.9), wrapper); lid.position.set(0, 0, 0.38); lid.castShadow = true; lidPivot.add(lid);
+    const lidSeam = new THREE.Mesh(new THREE.BoxGeometry(0.91, 0.035, 0.91), ribbon); lidSeam.position.set(0, -0.075, 0.38); lidPivot.add(lidSeam);
     const verticalRibbon = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.68, 0.82), ribbon); verticalRibbon.position.set(0, 0.38, 0);
     const crossRibbon = new THREE.Mesh(new THREE.BoxGeometry(0.82, 0.68, 0.16), ribbon); crossRibbon.position.set(0, 0.38, 0);
     const lidRibbon = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.19, 0.92), ribbon); lidRibbon.position.set(0, 0, 0.38); lidPivot.add(lidRibbon);
-    const bowKnot = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 6), ribbon); bowKnot.position.set(0, 0.81, 0);
-    const bowLoopGeometry = new THREE.TorusGeometry(0.16, 0.045, 6, 10, Math.PI * 1.55);
+    const bowKnot = new THREE.Mesh(new THREE.SphereGeometry(0.105, 7, 5), ribbon); bowKnot.position.set(0, 0.81, 0);
+    const bowLoopGeometry = new THREE.TorusGeometry(0.16, 0.05, 5, 9, Math.PI * 1.55);
     const bowLeft = new THREE.Mesh(bowLoopGeometry, ribbon); bowLeft.position.set(-0.14, 0.83, 0); bowLeft.rotation.z = -0.52;
     const bowRight = bowLeft.clone(); bowRight.position.x = 0.14; bowRight.rotation.z = Math.PI + 0.52;
+    const snowCap = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.06, 0.72),
+      new THREE.MeshStandardMaterial({ color: '#f4f8ff', roughness: 1 }));
+    snowCap.position.set(0, 0.715, 0);
     const sparkles = Array.from({ length: 3 }, (_, index) => {
       const sparkle = new THREE.Mesh(new THREE.SphereGeometry(0.035, 5, 4), new THREE.MeshBasicMaterial({ color: '#fff5b5', transparent: true }));
       sparkle.position.set(Math.cos(index * Math.PI * 2 / 3) * 0.66, 0.72 + index * 0.12, Math.sin(index * Math.PI * 2 / 3) * 0.66);
@@ -2137,16 +2294,23 @@ function updatePowerUps(list = []) {
     context.font = pickup.type === 'TRIPLE_SNOWBALL' ? 'bold 28px Arial' : 'bold 70px Arial';
     context.textAlign = 'center';
     context.textBaseline = 'middle';
-    context.fillText(symbols[pickup.type] || '✦', 48, 51);
+    if (pickup.type === 'TRIPLE_SNOWBALL') {
+      for (const [x, y] of [[30, 54], [48, 38], [66, 54]]) {
+        context.beginPath(); context.arc(x, y, 13, 0, Math.PI * 2); context.fill();
+      }
+      context.font = 'bold 18px Arial';
+    }
+    context.fillText(readableGiftSymbols[pickup.type] || '*', 48, 51);
     const iconTexture = new THREE.CanvasTexture(canvas);
     iconTexture.colorSpace = THREE.SRGBColorSpace;
     const icon = new THREE.Sprite(new THREE.SpriteMaterial({ map: iconTexture, transparent: true, depthWrite: false }));
     icon.position.y = 1.48;
     icon.scale.set(0.42, 0.42, 1);
-    group.add(base, verticalRibbon, crossRibbon, bowKnot, bowLeft, bowRight, ring, icon);
+    gift.add(base, verticalRibbon, crossRibbon, bowKnot, bowLeft, bowRight, snowCap);
+    group.add(gift, ring, icon);
     group.position.set(pickup.x, 0, pickup.z);
     scene.add(group);
-    powerUpMeshes.set(pickup.id, { id: pickup.id, group, lidPivot, ring, icon, sparkles,
+    powerUpMeshes.set(pickup.id, { id: pickup.id, group, gift, lidPivot, ring, icon, sparkles,
       type: pickup.type, rarity: pickup.rarity || 'COMMON', color, bornAt: performance.now(), removingAt: 0 });
   }
 }
@@ -3925,7 +4089,7 @@ function render(now) {
     let x = snowPositions.getX(index) + snowShiftX;
     let y = snowPositions.getY(index) - dt * 2.5;
     let z = snowPositions.getZ(index) + snowShiftZ;
-    if (y < 0) { x = snowCenter.x + (Math.random() - 0.5) * CHRISTMAS_ARENA.worldWidth; y = 15 + Math.random() * 5; z = snowCenter.z + (Math.random() - 0.5) * CHRISTMAS_ARENA.worldDepth; }
+    if (y < 0) { x = snowCenter.x + (Math.random() - 0.5) * 42; y = 15 + Math.random() * 5; z = snowCenter.z + (Math.random() - 0.5) * 34; }
     snowPositions.setXYZ(index, x, y, z);
   }
   snowPositions.needsUpdate = true;
