@@ -168,13 +168,28 @@ classDiagram
         -double z
         +getType() String
         +applyTo(player)*
+        +update(nowMillis)
+        +isExpired(nowMillis) boolean
         +snapshot() Map
     }
     class SpeedBoost
     class StrongSnowball
     class Shield
     class HealPack
-    class ExtraLife
+    class TripleSnowball {
+        -long expiresAtMillis
+        -int throwsRemaining
+        +activate(nowMillis)
+        +consumeThrow(nowMillis) boolean
+        +fanYaws(centerYaw) double[]
+    }
+    class PowerUpConfig {
+        <<utility>>
+        +TRIPLE_SNOWBALL_THROWS
+        +TRIPLE_SNOWBALL_DURATION_MILLIS
+        +TRIPLE_SNOWBALL_SPREAD_RADIANS
+        +TRIPLE_SNOWBALL_DAMAGE_MULTIPLIER
+    }
     class AccountRoutes {
         +register(config)
     }
@@ -265,8 +280,10 @@ classDiagram
     PowerUp <|-- StrongSnowball
     PowerUp <|-- Shield
     PowerUp <|-- HealPack
-    PowerUp <|-- ExtraLife
+    PowerUp <|-- TripleSnowball
     PowerUp --> PlayerState : applies effect
+    TripleSnowball --> PowerUpConfig : reads balance settings
+    GameRoom --> TripleSnowball : builds one authoritative volley
     AccountRoutes --> AccountManager
     AccountManager *-- Account
     Account --> SnowmanLook
@@ -280,7 +297,7 @@ classDiagram
 - **Classes and objects:** a `GameRoom` object owns the room state; its player, snowball, and pickup objects represent the live match.
 - **Encapsulation:** gameplay and account fields are private. Other classes use methods such as `takeDamage`, `tick`, and `recordMatch` to make validated changes.
 - **Constructors:** `PlayerState`, `GameRoom`, `SnowballState`, and pickup classes initialize each object's identity and starting state.
-- **Inheritance and abstraction:** `PowerUp` defines shared pickup identity, location, snapshot, and the effect method. `SpeedBoost`, `StrongSnowball`, `Shield`, `HealPack`, and `ExtraLife` inherit it.
+- **Inheritance and abstraction:** `PowerUp` defines shared pickup identity, location, snapshot, effect, and lifecycle hooks. `SpeedBoost`, `StrongSnowball`, `Shield`, `HealPack`, and `TripleSnowball` inherit it.
 - **Polymorphism:** `GameRoom` calls `applyTo(player)` on the selected `PowerUp`; Java dispatches to that pickup's implementation without a type switch in the match loop.
 - **Object interaction:** `RoomManager` routes client messages to `GameRoom`; the room advances `PlayerState`, `SnowballState`, `PowerUp`, and collision behavior and serializes snapshots.
 - **Movement state:** `MovementController` owns each player's stance, requested transitions, headroom check, dash direction, and cooldown. `MovementState` carries the per-state speed, height, radius, throw height, and spread; `MovementConfig` serializes the same tuning to the browser.

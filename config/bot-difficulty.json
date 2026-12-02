@@ -1,0 +1,15 @@
+{
+  "levels": [
+    {"level":1,"reactionMs":700,"aimErrorDegrees":14,"targetLeading":0.00,"dodgeChance":0.05,"cover":false,"gifts":false,"flanking":false,"dashDodge":false,"centerControl":false,"chargedThrows":false,"focusWeakest":false,"retreatHeal":false,"botCount":1,"winCoins":15},
+    {"level":2,"reactionMs":640,"aimErrorDegrees":12,"targetLeading":0.08,"dodgeChance":0.10,"cover":false,"gifts":false,"flanking":false,"dashDodge":false,"centerControl":false,"chargedThrows":false,"focusWeakest":false,"retreatHeal":false,"botCount":1,"winCoins":20},
+    {"level":3,"reactionMs":580,"aimErrorDegrees":10,"targetLeading":0.16,"dodgeChance":0.16,"cover":true,"gifts":false,"flanking":false,"dashDodge":false,"centerControl":false,"chargedThrows":false,"focusWeakest":false,"retreatHeal":false,"botCount":2,"winCoins":25},
+    {"level":4,"reactionMs":520,"aimErrorDegrees":8,"targetLeading":0.25,"dodgeChance":0.23,"cover":true,"gifts":true,"flanking":false,"dashDodge":false,"centerControl":false,"chargedThrows":false,"focusWeakest":false,"retreatHeal":false,"botCount":2,"winCoins":30},
+    {"level":5,"reactionMs":460,"aimErrorDegrees":7,"targetLeading":0.34,"dodgeChance":0.30,"cover":true,"gifts":true,"flanking":true,"dashDodge":false,"centerControl":false,"chargedThrows":false,"focusWeakest":false,"retreatHeal":false,"botCount":2,"winCoins":35},
+    {"level":6,"reactionMs":400,"aimErrorDegrees":6,"targetLeading":0.44,"dodgeChance":0.39,"cover":true,"gifts":true,"flanking":true,"dashDodge":true,"centerControl":false,"chargedThrows":false,"focusWeakest":false,"retreatHeal":false,"botCount":3,"winCoins":40},
+    {"level":7,"reactionMs":340,"aimErrorDegrees":5,"targetLeading":0.55,"dodgeChance":0.48,"cover":true,"gifts":true,"flanking":true,"dashDodge":true,"centerControl":true,"chargedThrows":false,"focusWeakest":false,"retreatHeal":false,"botCount":3,"winCoins":45},
+    {"level":8,"reactionMs":290,"aimErrorDegrees":4,"targetLeading":0.66,"dodgeChance":0.56,"cover":true,"gifts":true,"flanking":true,"dashDodge":true,"centerControl":true,"chargedThrows":true,"focusWeakest":false,"retreatHeal":false,"botCount":3,"winCoins":50},
+    {"level":9,"reactionMs":240,"aimErrorDegrees":3,"targetLeading":0.82,"dodgeChance":0.64,"cover":true,"gifts":true,"flanking":true,"dashDodge":true,"centerControl":true,"chargedThrows":true,"focusWeakest":true,"retreatHeal":false,"botCount":4,"winCoins":55},
+    {"level":10,"reactionMs":200,"aimErrorDegrees":2,"targetLeading":1.00,"dodgeChance":0.70,"cover":true,"gifts":true,"flanking":true,"dashDodge":true,"centerControl":true,"chargedThrows":true,"focusWeakest":true,"retreatHeal":true,"botCount":4,"winCoins":60}
+  ],
+  "rewards": {"firstClearBonus":25,"diminishingAfterMatchesPerHour":10,"diminishingMultiplier":0.5}
+}

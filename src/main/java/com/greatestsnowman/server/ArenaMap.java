@@ -57,6 +57,14 @@ public final class ArenaMap {
     public List<MapDefinition.PickupSpawn> getPickupSpawns() { return definition == null ? List.of() : definition.getPickupSpawns(); }
     public int getSpawnCount() { return definition == null ? legacySpawns.size() : definition.getSpawnPoints().size(); }
 
+    public List<double[]> getSpawnPositions() {
+        if (definition != null) return definition.getSpawnPoints().stream()
+                .map(spawn -> new double[]{spawn.getX(), spawn.getZ()}).toList();
+        return legacySpawns.stream().map(spawn -> new double[]{
+                ((Number) spawn.get("x")).doubleValue(), ((Number) spawn.get("z")).doubleValue()
+        }).toList();
+    }
+
     public void placeAtSpawn(PlayerState player, int seat) {
         placeAtSpawn(player, seat, 0);
     }

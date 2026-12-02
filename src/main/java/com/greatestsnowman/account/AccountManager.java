@@ -19,22 +19,34 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 
 /** Account CRUD, salted password hashing, local persistence, and login sessions. */
 public final class AccountManager {
+    private static final ConcurrentMap<Path, Object> STORAGE_LOCKS = new ConcurrentHashMap<>();
     private static final int SALT_BYTES = 16;
     private static final int HASH_BITS = 256;
     private static final int HASH_ITERATIONS = 210_000;
     private static final String DEFAULT_COLOR = "#69a9e8";
     private final Path storageFile;
+    private final Object storageLock;
     private final ObjectMapper mapper;
+    private final RewardRules rewardRules;
     private final SecureRandom random = new SecureRandom();
     private final Map<String, Account> accounts = new HashMap<>();
     private final Map<String, String> sessions = new ConcurrentHashMap<>();
 
     public AccountManager(Path storageFile, ObjectMapper mapper) {
+        this(storageFile, mapper, new RewardRules(Path.of("config", "coin-rewards.json"), mapper));
+    }
+
+    public AccountManager(Path storageFile, ObjectMapper mapper, RewardRules rewardRules) {
         this.storageFile = storageFile;
+        this.storageLock = STORAGE_LOCKS.computeIfAbsent(storageFile.toAbsolutePath().normalize(), ignored -> new Object());
         this.mapper = mapper;
+        this.rewardRules = rewardRules;
         load();
     }
 
@@ -143,10 +155,17 @@ public final class AccountManager {
     }
 
     private Map<String, Object> profileMap(Account account) {
-        return Map.of("username", account.getUsername(), "wins", account.getWins(),
-                "totalScore", account.getTotalScore(), "gamesPlayed", account.getGamesPlayed(),
-                "achievements", account.getAchievements(), "snowmanColor", account.getSnowmanColor(),
-                "snowmanLook", account.getSnowmanLook());
+        List<Ledger.Entry> entries = account.getLedger().getEntries();
+        return Map.ofEntries(Map.entry("username", account.getUsername()), Map.entry("wins", account.getWins()),
+                Map.entry("totalScore", account.getTotalScore()), Map.entry("gamesPlayed", account.getGamesPlayed()),
+                Map.entry("achievements", account.getAchievements()), Map.entry("snowmanColor", account.getSnowmanColor()),
+                Map.entry("snowmanLook", account.getSnowmanLook()), Map.entry("coinBalance", account.getWallet().getBalance()),
+                Map.entry("lifetimeEarned", account.getWallet().getLifetimeEarned()),
+                Map.entry("lifetimeSpent", account.getWallet().getLifetimeSpent()),
+                Map.entry("ownedSkins", account.getOwnedSkins()), Map.entry("equippedSkin", account.getEquippedSkin()),
+                Map.entry("botHighestLevelUnlocked", account.getBotHighestLevelUnlocked()),
+                Map.entry("botLevelsCleared", account.getBotLevelsCleared()),
+                Map.entry("ledger", entries.stream().skip(Math.max(0, entries.size() - 10)).toList()));
     }
 
     public synchronized GameIdentity gameIdentity(String token) {
@@ -159,6 +178,71 @@ public final class AccountManager {
         Account account = requireSession(token);
         account.addMatchResult(score, won);
         save();
+    }
+
+    /** Completes match stats and credits only server-computed reward amounts. */
+    public synchronized CoinReward settleMatch(String token, int score, boolean won, int eligibleKillCoins,
+                                                boolean eligibleMatch, double rewardMultiplier) {
+        Account account = requireSession(token);
+        account.addMatchResult(score, won);
+        String today = LocalDate.now(ZoneOffset.UTC).toString();
+        boolean firstDailyWin = eligibleMatch && won && !today.equals(account.getLastFirstWinRewardDate());
+        CoinReward reward = rewardRules.calculate(eligibleMatch ? eligibleKillCoins : 0, won,
+                eligibleMatch, firstDailyWin, rewardMultiplier, account.getWallet().getBalance());
+        long now = System.currentTimeMillis();
+        credit(account, "Player KOs", reward.kills(), now);
+        credit(account, "Match win", reward.winBonus(), now);
+        credit(account, "Match participation", reward.participation(), now);
+        credit(account, "First win of the day", reward.firstWinOfDay(), now);
+        if (firstDailyWin && reward.firstWinOfDay() > 0) account.setLastFirstWinRewardDate(today);
+        save();
+        return new CoinReward(reward.kills(), reward.winBonus(), reward.participation(),
+                reward.firstWinOfDay(), reward.total(), account.getWallet().getBalance());
+    }
+
+    public synchronized Map<String, Object> coinState(String token) {
+        Account account = requireSession(token);
+        return Map.of("coinBalance", account.getWallet().getBalance(),
+                "lifetimeEarned", account.getWallet().getLifetimeEarned(),
+                "lifetimeSpent", account.getWallet().getLifetimeSpent());
+    }
+
+    /** Credits server-earned practice rewards and persists one-time level clears. */
+    public synchronized Map<String, Object> settleBotPractice(String token, int level, boolean won,
+                                                               int score, int killCoins, int winCoins,
+                                                               int firstClearBonus, double multiplier) {
+        Account account = requireSession(token);
+        int safeLevel = Math.max(1, Math.min(10, level));
+        if (safeLevel > account.getBotHighestLevelUnlocked())
+            throw new AccountException(403, "That bot level is still locked.");
+        account.addMatchResult(Math.max(0, score), won);
+        boolean firstClear = won && account.clearBotLevel(safeLevel);
+        int safeMultiplier = !Double.isFinite(multiplier) ? 0 : (int) Math.floor(Math.max(0, Math.min(1, multiplier)) * 1000);
+        boolean rewardEligible = multiplier > 0;
+        int kills = rewardEligible ? scaleCoins(killCoins, safeMultiplier) : 0;
+        int win = won && rewardEligible ? scaleCoins(winCoins, safeMultiplier) : 0;
+        int clear = firstClear && rewardEligible ? scaleCoins(firstClearBonus, safeMultiplier) : 0;
+        long now = System.currentTimeMillis();
+        credit(account, "Bot KOs", kills, now);
+        credit(account, "Bot level " + safeLevel + " win", win, now);
+        credit(account, "First clear: bot level " + safeLevel, clear, now);
+        save();
+        return Map.of("kills", kills, "winBonus", win, "firstClearBonus", clear,
+                "total", kills + win + clear, "newBalance", account.getWallet().getBalance(),
+                "highestLevelUnlocked", account.getBotHighestLevelUnlocked(), "diminished", multiplier > 0 && multiplier < 1.0,
+                "eligible", rewardEligible);
+    }
+
+    private static int scaleCoins(int amount, int multiplierThousandths) {
+        return amount <= 0 ? 0 : (int) Math.floor(amount * multiplierThousandths / 1000.0);
+    }
+
+    public RewardRules rewardRules() { return rewardRules; }
+
+    private void credit(Account account, String reason, int amount, long timestamp) {
+        if (amount <= 0) return;
+        account.getWallet().credit(amount);
+        account.getLedger().append(timestamp, reason, amount, account.getWallet().getBalance());
     }
 
     public record GameIdentity(String username, String snowmanColor, SnowmanLook snowmanLook) { }
@@ -203,29 +287,34 @@ public final class AccountManager {
         if (!Files.exists(storageFile)) return;
         try {
             List<Account> loaded = mapper.readValue(storageFile.toFile(), new TypeReference<>() { });
-            for (Account account : loaded) accounts.put(keyFor(account.getUsername()), account);
+            for (Account account : loaded) {
+                account.migrateWalletData();
+                accounts.put(keyFor(account.getUsername()), account);
+            }
         } catch (IOException | RuntimeException error) {
             throw new IllegalStateException("Could not read account data at " + storageFile.toAbsolutePath(), error);
         }
     }
 
     private void save() {
-        try {
-            Path parent = storageFile.toAbsolutePath().getParent();
-            Files.createDirectories(parent);
-            Path temporary = Files.createTempFile(parent, "accounts-", ".tmp");
+        synchronized (storageLock) {
             try {
-                mapper.writerWithDefaultPrettyPrinter().writeValue(temporary.toFile(), new ArrayList<>(accounts.values()));
+                Path parent = storageFile.toAbsolutePath().getParent();
+                Files.createDirectories(parent);
+                Path temporary = Files.createTempFile(parent, "accounts-", ".tmp");
                 try {
-                    Files.move(temporary, storageFile, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-                } catch (AtomicMoveNotSupportedException ignored) {
-                    Files.move(temporary, storageFile, StandardCopyOption.REPLACE_EXISTING);
+                    mapper.writerWithDefaultPrettyPrinter().writeValue(temporary.toFile(), new ArrayList<>(accounts.values()));
+                    try {
+                        Files.move(temporary, storageFile, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                    } catch (AtomicMoveNotSupportedException ignored) {
+                        Files.move(temporary, storageFile, StandardCopyOption.REPLACE_EXISTING);
+                    }
+                } finally {
+                    Files.deleteIfExists(temporary);
                 }
-            } finally {
-                Files.deleteIfExists(temporary);
+            } catch (IOException error) {
+                throw new IllegalStateException("Could not save account data at " + storageFile.toAbsolutePath(), error);
             }
-        } catch (IOException error) {
-            throw new IllegalStateException("Could not save account data at " + storageFile.toAbsolutePath(), error);
         }
     }
 }

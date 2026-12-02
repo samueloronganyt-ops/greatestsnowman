@@ -7,7 +7,7 @@ import java.util.Map;
 /** Server-owned player movement, health, throw charge, and knockout state. */
 public final class PlayerState {
     private static final double MAX_HEALTH = 100;
-    private static final long RESPAWN_MILLIS = 2600;
+    private static final long RESPAWN_MILLIS = 4000;
     private final String id;
     private final MovementController movement = new MovementController();
     private String name;
@@ -36,7 +36,10 @@ public final class PlayerState {
     private long speedUntil;
     private long strongUntil;
     private long shieldUntil;
-    private int extraLives;
+    private TripleSnowball tripleSnowball;
+    private boolean bot;
+    private int botLevel;
+    private String botState = "ROAM";
 
     public PlayerState(String id, String name, String color, double x, double z) {
         this.id = id;
@@ -63,6 +66,9 @@ public final class PlayerState {
     public synchronized boolean hasAimInput() { return aimInputAvailable; }
     public synchronized double getHealth() { return health; }
     public synchronized int getScore() { return score; }
+    public synchronized boolean isBot() { return bot; }
+    public synchronized int getBotLevel() { return botLevel; }
+    public synchronized String getBotState() { return botState; }
     public synchronized boolean isCharging() { return chargeStartedAt > 0; }
     public synchronized boolean isAlive() { return health > 0; }
     public synchronized boolean isInvulnerable() { return System.currentTimeMillis() < invulnerableUntil; }
@@ -111,7 +117,39 @@ public final class PlayerState {
     public synchronized void activateStrongThrows() { strongUntil = System.currentTimeMillis() + 8000; }
     public synchronized void activateShield() { shieldUntil = System.currentTimeMillis() + 8000; }
     public synchronized void heal(double amount) { health = Math.min(MAX_HEALTH, health + Math.max(0, amount)); }
-    public synchronized void grantExtraLife() { extraLives = Math.min(1, extraLives + 1); }
+    public synchronized void activateTripleSnowball(TripleSnowball effect, long nowMillis) {
+        effect.activate(nowMillis);
+        tripleSnowball = effect;
+    }
+
+    public synchronized boolean hasTripleSnowball(long nowMillis) {
+        updatePowerUps(nowMillis);
+        return tripleSnowball != null;
+    }
+
+    /** A volley consumes one use, regardless of how many projectiles it creates. */
+    public synchronized boolean consumeTripleSnowballThrow(long nowMillis) {
+        updatePowerUps(nowMillis);
+        if (tripleSnowball == null || !tripleSnowball.consumeThrow(nowMillis)) return false;
+        updatePowerUps(nowMillis);
+        return true;
+    }
+
+    public synchronized int getTripleSnowballThrowsRemaining(long nowMillis) {
+        updatePowerUps(nowMillis);
+        return tripleSnowball == null ? 0 : tripleSnowball.getThrowsRemaining(nowMillis);
+    }
+
+    public synchronized double getTripleSnowballSecondsRemaining(long nowMillis) {
+        updatePowerUps(nowMillis);
+        return tripleSnowball == null ? 0 : tripleSnowball.getSecondsRemaining(nowMillis);
+    }
+
+    private void updatePowerUps(long nowMillis) {
+        if (tripleSnowball == null) return;
+        tripleSnowball.update(nowMillis);
+        if (tripleSnowball.isExpired(nowMillis)) tripleSnowball = null;
+    }
 
     public synchronized double getDamageMultiplier() {
         return System.currentTimeMillis() < strongUntil ? 1.5 : 1.0;
@@ -119,10 +157,12 @@ public final class PlayerState {
 
     public synchronized Map<String, Object> powerUpSnapshot() {
         long now = System.currentTimeMillis();
+        updatePowerUps(now);
         return Map.of("speed", Math.max(0, (speedUntil - now) / 1000.0),
                 "strong", Math.max(0, (strongUntil - now) / 1000.0),
                 "shield", Math.max(0, (shieldUntil - now) / 1000.0),
-                "extraLives", extraLives);
+                "tripleSnowballSeconds", tripleSnowball == null ? 0 : tripleSnowball.getSecondsRemaining(now),
+                "tripleSnowballThrows", tripleSnowball == null ? 0 : tripleSnowball.getThrowsRemaining(now));
     }
 
     public synchronized double getChargeRatio() {
@@ -136,6 +176,8 @@ public final class PlayerState {
     }
 
     public synchronized void setName(String name) { this.name = name; }
+    synchronized void configureBot(int level) { bot = true; botLevel = Math.max(1, Math.min(10, level)); }
+    synchronized void setBotState(String state) { if (bot) botState = state == null ? "ROAM" : state; }
     public synchronized void setColor(String color) { this.color = color; }
     public synchronized void setLook(SnowmanLook look) {
         this.look = look == null ? SnowmanLook.defaults() : look;
@@ -148,6 +190,8 @@ public final class PlayerState {
         this.x = x;
         this.z = z;
     }
+
+    public synchronized double[] getSpawn() { return new double[]{spawnX, spawnZ}; }
 
     /** Store bounded client intent; the server remains responsible for all motion. */
     public synchronized void setInput(double moveX, double moveZ, double yaw) {
@@ -166,6 +210,11 @@ public final class PlayerState {
     public synchronized void setInput(double moveX, double moveZ, double moveYaw,
                                       double bodyYaw, double lookYaw, double lookPitch,
                                       boolean aiming, boolean crouch, boolean dash) {
+        if (health <= 0) {
+            this.moveX = this.moveZ = 0;
+            movement.setRequests(false, false);
+            return;
+        }
         this.moveX = clamp(moveX, -1, 1);
         this.moveZ = clamp(moveZ, -1, 1);
         movement.setRequests(crouch, dash);
@@ -225,7 +274,7 @@ public final class PlayerState {
         chargeCancelledByDash = false;
         respawnAt = 0;
         speedUntil = strongUntil = shieldUntil = 0;
-        extraLives = 0;
+        tripleSnowball = null;
         moveX = moveZ = 0;
         movement.reset(System.currentTimeMillis());
         x = spawnX;
@@ -249,14 +298,10 @@ public final class PlayerState {
 
     public synchronized boolean tick(double seconds, ArenaMap arena, CollisionSystem collisions) {
         long now = System.currentTimeMillis();
+        updatePowerUps(now);
         if (health <= 0) {
             if (now >= respawnAt) {
-                health = extraLives > 0 ? 45 : MAX_HEALTH;
-                if (extraLives > 0) extraLives--;
-                x = spawnX;
-                z = spawnZ;
-                invulnerableUntil = now + 1000;
-                lastInputAt = now;
+                respawn(now);
             }
             return false;
         }
@@ -314,6 +359,23 @@ public final class PlayerState {
         if (!blockedX) x = nextX;
         if (!blockedZ) z = nextZ;
         return dashStarted;
+    }
+
+    private void respawn(long now) {
+        health = MAX_HEALTH;
+        x = spawnX;
+        z = spawnZ;
+        respawnAt = 0;
+        moveX = moveZ = 0;
+        chargeStartedAt = 0;
+        chargeCancelledByDash = false;
+        nextThrowAt = now;
+        speedUntil = strongUntil = shieldUntil = 0;
+        tripleSnowball = null;
+        movement.reset(now);
+        movement.setVariant(SnowmanVariant.fromKey(look.body()));
+        invulnerableUntil = now + 1000;
+        lastInputAt = now;
     }
 
     private static double clamp(double value, double min, double max) {

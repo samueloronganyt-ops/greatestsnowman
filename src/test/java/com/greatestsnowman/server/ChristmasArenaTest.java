@@ -21,7 +21,7 @@ class ChristmasArenaTest {
         assertEquals(7, ((List<?>) arena.get("pickupSpawns")).size());
         assertEquals(2, ((List<?>) arena.get("pads")).size());
         assertEquals("center-legendary", ((Map<?, ?>) ((List<?>) arena.get("pickupSpawns")).get(0)).get("id"));
-        assertEquals("EXTRA_LIFE", ((Map<?, ?>) ((List<?>) arena.get("pickupSpawns")).get(0)).get("type"));
+        assertEquals("TRIPLE_SNOWBALL", ((Map<?, ?>) ((List<?>) arena.get("pickupSpawns")).get(0)).get("type"));
         assertEquals(4.13, arena.get("classicSnowmanHeight"));
     }
 

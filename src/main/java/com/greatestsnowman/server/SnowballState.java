@@ -5,6 +5,7 @@ import java.util.UUID;
 
 /** Server-owned snowball projectile. Clients only receive its snapshots. */
 public final class SnowballState {
+    public static final double CRITICAL_CHARGE_SECONDS = 1.15;
     private final String id = UUID.randomUUID().toString();
     private final String ownerId;
     private final boolean critical;
@@ -28,6 +29,7 @@ public final class SnowballState {
     private double launchDelayRemaining;
     private boolean launched;
     private boolean launchEventPending;
+    private final boolean notifyRelease;
     private double maxTravel;
     private double traveled;
     private boolean reachedTarget;
@@ -45,7 +47,14 @@ public final class SnowballState {
 
     public SnowballState(String ownerId, double x, double z, double yaw, double chargeSeconds,
                          double maxTravel, double originHeight, double launchDelaySeconds) {
+        this(ownerId, x, z, yaw, chargeSeconds, maxTravel, originHeight, launchDelaySeconds, 1.0, true);
+    }
+
+    public SnowballState(String ownerId, double x, double z, double yaw, double chargeSeconds,
+                         double maxTravel, double originHeight, double launchDelaySeconds,
+                         double damageMultiplier, boolean notifyRelease) {
         this.ownerId = ownerId;
+        this.notifyRelease = notifyRelease;
         this.x = x;
         this.z = z;
         this.startX = x;
@@ -58,10 +67,12 @@ public final class SnowballState {
         this.y = this.originHeight;
         this.launchDelayRemaining = Math.max(0, launchDelaySeconds);
         this.launched = this.launchDelayRemaining == 0;
-        this.launchEventPending = this.launched;
+        this.launchEventPending = this.launched && notifyRelease;
         this.maxTravel = Math.max(0.5, maxTravel);
-        this.critical = chargeSeconds >= 1.15;
-        this.damage = critical ? 52 : 26;
+        this.critical = chargeSeconds >= CRITICAL_CHARGE_SECONDS;
+        double safeDamageMultiplier = Double.isFinite(damageMultiplier)
+                ? Math.max(0, Math.min(1, damageMultiplier)) : 1.0;
+        this.damage = (critical ? 52 : 26) * safeDamageMultiplier;
         this.hitRadius = critical ? 0.62 : 0.32;
         this.blastRadius = critical ? 2.45 : 0;
         double speed = critical ? 20 : 100;
@@ -72,7 +83,16 @@ public final class SnowballState {
     public SnowballState(String ownerId, double x, double z, double originHeight,
                          double yaw, double pitch, double chargeSeconds,
                          double maxTravel, double launchDelaySeconds) {
+        this(ownerId, x, z, originHeight, yaw, pitch, chargeSeconds, maxTravel,
+                launchDelaySeconds, 1.0, true);
+    }
+
+    public SnowballState(String ownerId, double x, double z, double originHeight,
+                         double yaw, double pitch, double chargeSeconds,
+                         double maxTravel, double launchDelaySeconds, double damageMultiplier,
+                         boolean notifyRelease) {
         this.ownerId = ownerId;
+        this.notifyRelease = notifyRelease;
         this.x = x;
         this.y = Math.max(0.1, originHeight);
         this.z = z;
@@ -85,10 +105,12 @@ public final class SnowballState {
         this.originHeight = this.y;
         this.launchDelayRemaining = Math.max(0, launchDelaySeconds);
         this.launched = this.launchDelayRemaining == 0;
-        this.launchEventPending = this.launched;
+        this.launchEventPending = this.launched && notifyRelease;
         this.maxTravel = Math.max(0.5, maxTravel);
-        this.critical = chargeSeconds >= 1.15;
-        this.damage = critical ? 52 : 26;
+        this.critical = chargeSeconds >= CRITICAL_CHARGE_SECONDS;
+        double safeDamageMultiplier = Double.isFinite(damageMultiplier)
+                ? Math.max(0, Math.min(1, damageMultiplier)) : 1.0;
+        this.damage = (critical ? 52 : 26) * safeDamageMultiplier;
         this.hitRadius = critical ? 0.62 : 0.32;
         this.blastRadius = critical ? 2.45 : 0;
         double speed = critical ? 20 : 100;
@@ -152,7 +174,7 @@ public final class SnowballState {
             if (launchDelayRemaining <= 1e-8) {
                 launchDelayRemaining = 0;
                 launched = true;
-                launchEventPending = true;
+                launchEventPending = notifyRelease;
             }
         }
         if (!launched) return;

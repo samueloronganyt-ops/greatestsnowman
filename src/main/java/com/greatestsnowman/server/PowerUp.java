@@ -40,10 +40,16 @@ public abstract class PowerUp {
             case "STRONG" -> new StrongSnowball(x, z, rarity, spawnId);
             case "SHIELD" -> new Shield(x, z, rarity, spawnId);
             case "HEAL" -> new HealPack(x, z, rarity, spawnId);
-            case "EXTRA_LIFE" -> new ExtraLife(x, z, rarity, spawnId);
+            case "TRIPLE_SNOWBALL" -> new TripleSnowball(x, z, rarity, spawnId);
             default -> throw new IllegalArgumentException("Unknown power-up type: " + type);
         };
     }
+
+    /** Timed effects may advance their own server-owned lifecycle each room tick. */
+    public void update(long nowMillis) { }
+
+    /** Immediate pickups remain in the room until collected; active effects override this. */
+    public boolean isExpired(long nowMillis) { return false; }
 
     public Map<String, Object> snapshot() {
         return Map.of("id", id, "type", getType(), "x", x, "z", z,
@@ -73,10 +79,4 @@ final class HealPack extends PowerUp {
     HealPack(double x, double z, String rarity, String spawnId) { super(x, z, rarity, spawnId); }
     @Override public String getType() { return "HEAL"; }
     @Override public void applyTo(PlayerState player) { player.heal(45); }
-}
-
-final class ExtraLife extends PowerUp {
-    ExtraLife(double x, double z, String rarity, String spawnId) { super(x, z, rarity, spawnId); }
-    @Override public String getType() { return "EXTRA_LIFE"; }
-    @Override public void applyTo(PlayerState player) { player.grantExtraLife(); }
 }
