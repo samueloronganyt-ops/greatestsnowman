@@ -1019,7 +1019,8 @@ function addWallsAndChristmasLights(arena) {
     const mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), material, rows.length);
     rows.forEach((wall, index) => setInstance(mesh, index, wall.x, wall.height / 2, wall.z,
       wall.width, wall.height, wall.depth,
-      wall.type === 'PILLAR' ? '#8793b7' : wall.type === 'ICE_BLOCK' ? '#a9e7ff' : '#aab6d4'));
+      wall.id === 'spawn-guard+x-z' ? '#ff00ff'
+        : wall.type === 'PILLAR' ? '#8793b7' : wall.type === 'ICE_BLOCK' ? '#a9e7ff' : '#aab6d4'));
     mesh.instanceMatrix.needsUpdate = true;
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     arenaGroup.add(mesh); cameraObstacles.push(mesh); wallMeshes.push(mesh);
